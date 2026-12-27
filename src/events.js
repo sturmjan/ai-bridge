@@ -34,13 +34,13 @@ const UNION = `
   SELECT 'r' || id AS key, started_at AS at, 'request' AS kind,
          CASE status WHEN 'ok' THEN 'ok' WHEN 'error' THEN 'error' ELSE 'blocked' END AS result,
          from_ip AS ip, user_agent, provider, model, workdir, total_tokens AS tokens, duration_ms,
-         error, prompt_preview AS summary, response_preview AS response, NULL AS detail
+         error, prompt_preview AS summary, response_preview AS response, key_name, NULL AS detail
     FROM requests
   UNION ALL
   SELECT 'a' || id, at, kind,
          CASE WHEN kind IN ('approval_granted','ping','approval_revoked') THEN 'ok'
               WHEN kind = 'approval_required' THEN 'waiting' ELSE 'blocked' END,
-         ip, user_agent, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, detail_json
+         ip, user_agent, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, detail_json
     FROM auth_events`;
 
 /** Filtrovany a strankovany vypis. Vsechny hodnoty jdou do SQL jako parametry. */
@@ -57,7 +57,7 @@ export function queryEvents(f = {}) {
   if (Number(f.from)) add('at >= ?', Number(f.from));
   if (Number(f.to)) add('at <= ?', Number(f.to));
   if (f.q) {
-    const cols = ['summary', 'response', 'error', 'workdir', 'detail', 'user_agent', 'model'];
+    const cols = ['summary', 'response', 'error', 'workdir', 'detail', 'user_agent', 'model', 'key_name'];
     add('(' + cols.map(c => `instr(ulower(${c}), ulower(?)) > 0`).join(' OR ') + ')',
       ...cols.map(() => String(f.q)));
   }

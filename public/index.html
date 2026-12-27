@@ -31,6 +31,8 @@
 
   <nav role="tablist" class="flex flex-wrap gap-1 border-b border-slate-200 mb-6">
     <button type="button" role="tab" data-tab="prehled" class="tab">Overview<span data-dot="prehled" class="hidden ml-1 text-amber-600">●</span></button>
+    <button type="button" role="tab" data-tab="klice" class="tab">Keys</button>
+    <button type="button" role="tab" data-tab="vzdalene" class="tab">Remote access</button>
     <button type="button" role="tab" data-tab="poskytovatele" class="tab">Providers<span data-dot="poskytovatele" class="hidden ml-1 text-amber-600">●</span></button>
     <button type="button" role="tab" data-tab="limity" class="tab">Limits<span data-dot="limity" class="hidden ml-1 text-amber-600">●</span></button>
     <button type="button" role="tab" data-tab="pristup" class="tab">Folders and tools<span data-dot="pristup" class="hidden ml-1 text-amber-600">●</span></button>
@@ -52,7 +54,7 @@
         <option value="86400">24 hours</option>
         <option value="604800">7 days</option>
       </select>
-      <button id="btn-preauth" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Pre-approve token</button>
+      <button id="btn-preauth" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Pre-approve all keys</button>
       <button id="btn-revoke"  class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-4 py-2 rounded-lg">Revoke approval</button>
     </div>
   </section>
@@ -68,6 +70,67 @@
     </div>
   </section>
 
+  </div>
+
+  <div data-panel="klice" class="hidden">
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-1">Keys</h2>
+    <p data-i18n="keysHelp" class="text-xs text-slate-500 mb-3">You set what a key may do; the caller cannot widen it. <b>Text only</b>: no tools and no files. <b>Read one folder</b>: may read files in that folder. <b>Full access</b>: everything the provider permissions allow, so treat it like a login to this computer. Text and read keys work with Claude only.</p>
+    <div id="keys" class="space-y-2"></div>
+  </section>
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">New key</h2>
+    <form id="key-form" class="grid sm:grid-cols-3 gap-3">
+      <label class="block text-xs font-medium text-slate-700">Name
+        <input name="name" maxlength="60" required class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Mode
+        <select name="mode" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2"><option value="chat">text only</option><option value="read">read one folder</option><option value="full">full access</option></select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Folder (read mode)
+        <input name="workdir" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2 font-mono">
+      </label>
+      <label class="flex items-center gap-2 text-sm sm:col-span-3"><input name="ca" type="checkbox"> <span>May use my app tools (CA over MCP)</span></label>
+      <label class="flex items-center gap-2 text-sm sm:col-span-3"><input name="remote" type="checkbox"> <span>Full access also through a tunnel</span></label>
+      <div class="sm:col-span-3 flex justify-end"><button class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Create key</button></div>
+    </form>
+    <div id="new-key" class="hidden mt-3 border border-emerald-300 bg-emerald-50 rounded-xl p-3">
+      <p class="text-xs text-slate-600 mb-1">Copy the key now, it will not be shown again.</p>
+      <code id="new-key-value" class="block font-mono text-xs select-all break-all"></code>
+    </div>
+  </section>
+  </div>
+
+  <div data-panel="vzdalene" class="hidden">
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-1">Who can reach the API</h2>
+    <p class="text-xs text-slate-500 mb-3">The panel is never reachable from outside. A tunnel works with both options.</p>
+    <select id="listen" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      <option value="127.0.0.1">only this computer (recommended)</option>
+      <option value="0.0.0.0">also the local network, without encryption</option>
+    </select>
+    <p id="listen-note" class="hidden text-xs text-amber-700 mt-2">Takes effect after you restart the bridge.</p>
+  </section>
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-1">Tailscale</h2>
+    <p class="text-xs text-slate-500 mb-3">Private: only devices in your tailnet can connect. Best for your own servers and computers.</p>
+    <div id="ts-state" class="text-sm mb-3 break-all">Checking…</div>
+    <div class="flex justify-end gap-2"><button type="button" id="btn-ts" disabled class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-40">Enable</button></div>
+  </section>
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-1">Cloudflare Tunnel</h2>
+    <p data-i18n="cfHelp" class="text-xs text-slate-500 mb-3">A <b>public</b> address on the internet, for apps that cannot join your tailnet. A quick tunnel needs no account and gets a new random address on every start. A tunnel token from the Cloudflare dashboard keeps your own domain; point its service to <code>http://localhost:PORT</code> and protect it with Cloudflare Access.</p>
+    <div class="grid sm:grid-cols-2 gap-3">
+      <label class="block text-xs font-medium text-slate-700">Mode
+        <select id="cf-mode" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2"><option value="off">off</option><option value="quick">quick tunnel</option><option value="token">tunnel token</option></select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Tunnel token
+        <input id="cf-token" type="password" autocomplete="off" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2 font-mono">
+      </label>
+    </div>
+    <div id="cf-state" class="text-sm mt-3 break-all"></div>
+    <div class="mt-3 flex justify-end"><button type="button" id="btn-cf" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Save and start</button></div>
+  </section>
   </div>
 
   <div data-panel="poskytovatele" class="hidden">
@@ -264,10 +327,31 @@ const CS = {
   'Revoke the current approval?': 'Zrušit aktuální schválení?',
   'Generate a new token? The current one stops working and you have to paste the new one into your app.': 'Vygenerovat nový token? Stávající přestane fungovat a musíš ho znovu vložit do aplikace.',
   'Unsaved changes will be lost. Switch the language anyway?': 'Neuložené změny se ztratí. Opravdu přepnout jazyk?',
-  'Copied': 'Zkopírováno', 'At least one provider must stay enabled.': 'Aspoň jeden poskytovatel musí zůstat povolený.',
+  'Copied': 'Zkopírováno',
+  'Checking…': 'Zjišťuji…', 'Keys': 'Klíče', 'Remote access': 'Vzdálený přístup', 'Pre-approve all keys': 'Předem schválit všechny klíče',
+  'New key': 'Nový klíč', 'Name': 'Název', 'Mode': 'Režim', 'Folder (read mode)': 'Složka (režim čtení)',
+  'May use my app tools (CA over MCP)': 'Smí používat nástroje mé aplikace (CA přes MCP)', 'Full access also through a tunnel': 'Plný přístup i přes tunel',
+  'Create key': 'Vytvořit klíč', 'Copy the key now, it will not be shown again.': 'Klíč si zkopíruj teď, znovu se neukáže.',
+  'text only': 'jen text', 'read one folder': 'čtení jedné složky', 'full access': 'plný přístup',
+  'app tools': 'nástroje aplikace', 'allowed through tunnel': 'povolen přes tunel', 'Main token': 'Hlavní token', 'Delete': 'Smazat', 'Key': 'Klíč',
+  'Delete this key? Apps using it stop working.': 'Smazat klíč? Aplikace, které ho používají, přestanou fungovat.',
+  'Who can reach the API': 'Kdo se dostane k API', 'The panel is never reachable from outside. A tunnel works with both options.': 'Panel není zvenku dostupný nikdy. Tunel funguje s oběma volbami.',
+  'only this computer (recommended)': 'jen tento počítač (doporučeno)', 'also the local network, without encryption': 'i místní síť, bez šifrování',
+  'Takes effect after you restart the bridge.': 'Projeví se po restartu bridge.',
+  'Private: only devices in your tailnet can connect. Best for your own servers and computers.': 'Soukromé: připojí se jen zařízení z tvého tailnetu. Nejlepší pro vlastní servery a počítače.',
+  'Enable': 'Zapnout', 'Disable': 'Vypnout', 'Off': 'Vypnuto', 'Not installed:': 'Není nainstalováno:', 'Running:': 'Běží:', 'Starting…': 'Spouštím…',
+  'Running. The address is set in the Cloudflare dashboard.': 'Běží. Adresa je nastavená v Cloudflare dashboardu.',
+  'Tailscale is not signed in.': 'Tailscale není přihlášený.', 'Port 443 of Tailscale Serve is used by something else.': 'Port 443 v Tailscale Serve používá něco jiného.',
+  'quick tunnel': 'rychlý tunel', 'tunnel token': 'token tunelu', 'off': 'vypnuto', 'Tunnel token': 'Token tunelu', 'saved, leave empty to keep': 'uložený, prázdné pole ho ponechá',
+  'Save and start': 'Uložit a spustit',
+  'A full-access key is allowed through tunnels. Anyone who gets it can control this computer. Continue?': 'Klíč s plným přístupem je povolen přes tunel. Kdo ho získá, ovládá tento počítač. Pokračovat?',
+  'This full-access key will be usable through a tunnel. Anyone who gets it can control this computer. Continue?': 'Tento klíč s plným přístupem půjde použít přes tunel. Kdo ho získá, ovládá tento počítač. Pokračovat?',
+  'This creates a public address on the internet. Continue?': 'Vznikne veřejná adresa na internetu. Pokračovat?', 'At least one provider must stay enabled.': 'Aspoň jeden poskytovatel musí zůstat povolený.',
 };
 // Odstavce se znackami uvnitr se prekladaji cele.
 const CS_HTML = {
+  keysHelp: 'Co klíč smí, určuješ ty; volající to nemůže rozšířit. <b>Jen text</b>: žádné nástroje ani soubory. <b>Čtení jedné složky</b>: smí číst soubory v té složce. <b>Plný přístup</b>: vše, co dovolí oprávnění poskytovatele, zacházej s ním jako s přihlášením do tohoto počítače. Textové a čtecí klíče fungují jen s Claude.',
+  cfHelp: '<b>Veřejná</b> adresa na internetu pro aplikace, které nemůžou do tvého tailnetu. Rychlý tunel nepotřebuje účet a při každém startu dostane novou náhodnou adresu. S tokenem tunelu z Cloudflare dashboardu zůstane tvoje doména; službu nasměruj na <code>http://localhost:PORT</code> a chraň ji přes Cloudflare Access.',
   tokenHelp: 'Vlož do aplikace, která bridge volá. Nikomu ho neposkytuj.',
   provHelp: 'Zaškrtnutí poskytovatelé smí být použiti. Výchozí se použije, když požadavek sám neřekne jiného (<code>provider</code>).',
   caHelp: 'Funguje s Claude a Codexem, Gemini tyto nástroje zatím neumí. Bez vyplnění AI zvládne jen běžné soubory (Read/Edit/Bash). S vyplněním získá přístup k CA nástrojům (<code>list_sites</code>, <code>propose_article_brief</code>, <code>draft_article</code>, <code>wp_create_post</code>, <code>search_stock_photos</code>, <code>wp_set_featured_image</code>, <code>wp_get_categories</code>) a může v chatu plnohodnotně spustit workflow „napiš článek" s brief kartou a tlačítkem Publikovat.',
@@ -402,6 +486,7 @@ function render() {
   nastavPole('lim', '#lim-weekly', lim.weekly_stop_pct);
   nastavPole('lim', '#lim-unknown', lim.block_when_unknown);
   renderProviders();
+  renderKeys();
 
   // Status badge
   const hasApproval = (state.approvals || []).length > 0;
@@ -425,7 +510,7 @@ function render() {
     pl.innerHTML = pending.map(p => `
       <div class="border border-rose-200 rounded-xl p-3 bg-rose-50/50">
         <div class="text-xs text-slate-500 mb-1">
-          <span class="font-mono">${p.fromIp || '?'}</span> · ${p.source || ''} · workdir: <code>${escapeHtml(p.workdir || '(default)')}</code>
+          <span class="font-mono">${escapeHtml(p.fromIp || '?')}</span> · ${escapeHtml(p.key || '')} (${T(MODES[p.mode] || '')}) · workdir: <code>${escapeHtml(p.workdir || '(default)')}</code>
         </div>
         <div class="text-sm text-slate-800 mb-3">"${escapeHtml((p.summary || '').slice(0, 200))}"</div>
         <div class="flex gap-2">
@@ -460,6 +545,129 @@ function render() {
 
 }
 
+// ── Klice ──
+const MODES = { chat: 'text only', read: 'read one folder', full: 'full access' };
+let keysDrawn = '';
+
+function renderKeys() {
+  const box = $('#keys');
+  // Prekreslujeme jen pri zmene, jinak by se smazaly rozdelane volby.
+  const now = JSON.stringify(state.keys);
+  if (now === keysDrawn || box.contains(document.activeElement)) return;
+  keysDrawn = now;
+  box.innerHTML = state.keys.map(k => {
+    const main = k.id === 'main';
+    const badge = k.mode === 'full' ? 'bg-rose-100 text-rose-700' : k.mode === 'read' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700';
+    const extra = [k.workdir && escapeHtml(k.workdir), k.ca && T('app tools'), k.mode === 'full' && k.remote && T('allowed through tunnel')].filter(Boolean).join(' · ');
+    return `<div class="border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-3 text-sm">
+      <span class="font-medium">${main ? T('Main token') : escapeHtml(k.name)}</span>
+      ${main ? `<select data-main="mode" class="border border-slate-300 rounded-lg text-xs px-2 py-1">${Object.entries(MODES).map(([v, t]) => `<option value="${v}" ${v === k.mode ? 'selected' : ''}>${T(t)}</option>`).join('')}</select>
+        <input data-main="workdir" value="${escapeHtml(k.workdir)}" placeholder="${T('Folder (read mode)')}" class="border border-slate-300 rounded-lg text-xs font-mono px-2 py-1">
+        <label class="flex items-center gap-1 text-xs"><input type="checkbox" data-main="ca" ${k.ca ? 'checked' : ''}> ${T('app tools')}</label>
+        <label class="flex items-center gap-1 text-xs"><input type="checkbox" data-main="remote" ${k.remote ? 'checked' : ''}> ${T('allowed through tunnel')}</label>
+        <button type="button" id="btn-main" class="ml-auto bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">${T('Save')}</button>`
+      : `<span class="text-xs px-2 py-0.5 rounded-full ${badge}">${T(MODES[k.mode])}</span>
+        <span class="text-xs text-slate-500 break-all">${extra}</span>
+        <button type="button" data-delete="${k.id}" class="ml-auto bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">${T('Delete')}</button>`}
+    </div>`;
+  }).join('');
+}
+
+async function postKeys(path, body) {
+  const r = await postJson('/ui/api/keys/' + path, body);
+  if (!r.ok) alert(r.error || T('Saving failed.'));
+  document.activeElement?.blur();
+  keysDrawn = '';
+  await fetchState();
+  return r;
+}
+
+$('#keys').addEventListener('click', async (e) => {
+  if (e.target.id === 'btn-main') {
+    const v = (n) => $(`#keys [data-main="${n}"]`);
+    if (!tunnelOk(v('mode').value, v('remote').checked)) return;
+    await postKeys('main', { mode: v('mode').value, workdir: v('workdir').value.trim(), ca: v('ca').checked, remote: v('remote').checked });
+  } else if (e.target.dataset.delete && confirm(T('Delete this key? Apps using it stop working.'))) {
+    await postKeys('delete', { id: e.target.dataset.delete });
+  }
+});
+
+$('#key-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const data = new FormData(e.target);
+  if (!tunnelOk(data.get('mode'), data.has('remote'))) return;
+  const r = await postKeys('create', { name: data.get('name'), mode: data.get('mode'), workdir: data.get('workdir').trim(), ca: data.has('ca'), remote: data.has('remote') });
+  if (!r.ok) return;
+  e.target.reset();
+  $('#new-key-value').textContent = r.token;
+  $('#new-key').classList.remove('hidden');
+});
+
+// ── Vzdaleny pristup ──
+let remote = null;
+let remoteBusy = false;
+
+async function fetchRemote() {
+  // Zjisteni stavu muze trvat dlouho, dotazy se nesmi vrsit.
+  if (remoteBusy) return;
+  remoteBusy = true;
+  try {
+    remote = await (await fetch('/ui/api/remote')).json();
+  } finally {
+    remoteBusy = false;
+  }
+  document.querySelectorAll('[data-panel="vzdalene"] p code').forEach(c => { c.textContent = (remote.tls ? 'https' : 'http') + '://localhost:' + remote.port; });
+  const link = (url) => `<code class="select-all">${escapeHtml(url)}</code>`;
+  if (document.activeElement !== $('#listen')) $('#listen').value = remote.listen;
+  const ts = remote.tailscale;
+  $('#ts-state').innerHTML = !ts.installed ? T('Not installed:') + ' ' + link(remote.install.tailscale)
+    : ts.error ? escapeHtml(ts.error)
+    : !ts.connected ? T('Tailscale is not signed in.')
+    : ts.enabled ? T('Running:') + ' ' + link(ts.url)
+    : ts.occupied ? T('Port 443 of Tailscale Serve is used by something else.') : T('Off');
+  $('#btn-ts').textContent = ts.enabled ? T('Disable') : T('Enable');
+  $('#btn-ts').disabled = !ts.connected || ts.occupied;
+  const cf = remote.cloudflare;
+  if (!rozepsano.has('cf')) $('#cf-mode').value = cf.mode;
+  $('#cf-token').placeholder = cf.has_token ? T('saved, leave empty to keep') : '';
+  $('#cf-state').innerHTML = !cf.installed ? T('Not installed:') + ' ' + link(remote.install.cloudflared)
+    : cf.error ? `<span class="text-rose-600">${escapeHtml(cf.error)}</span>`
+    : cf.url ? T('Running:') + ' ' + link(cf.url)
+    : cf.running ? T(cf.mode === 'quick' ? 'Starting…' : 'Running. The address is set in the Cloudflare dashboard.') : T('Off');
+}
+
+async function postRemote(body) {
+  const r = await postJson('/ui/api/remote', body);
+  if (!r.ok) alert(r.error || T('Saving failed.'));
+  document.activeElement?.blur();
+  fetchRemote();
+  return r;
+}
+
+const tunnelOk = (mode, allowed) => mode !== 'full' || !allowed
+  || confirm(T('This full-access key will be usable through a tunnel. Anyone who gets it can control this computer. Continue?'));
+const exposed = () => state.keys?.some(k => k.mode === 'full' && k.remote);
+const sure = () => !exposed() || confirm(T('A full-access key is allowed through tunnels. Anyone who gets it can control this computer. Continue?'));
+
+$('#listen').addEventListener('change', async () => {
+  await postRemote({ listen: $('#listen').value });
+  $('#listen-note').classList.remove('hidden');
+});
+$('#btn-ts').addEventListener('click', () => {
+  const enable = !remote?.tailscale.enabled;
+  if (!enable || sure()) postRemote({ tailscale: enable });
+});
+$('#cf-mode').addEventListener('change', () => rozepsano.add('cf'));
+$('#btn-cf').addEventListener('click', async () => {
+  const mode = $('#cf-mode').value;
+  if (mode === 'quick' && !confirm(T('This creates a public address on the internet. Continue?'))) return;
+  if (mode !== 'off' && !sure()) return;
+  rozepsano.delete('cf');
+  const r = await postRemote({ cloudflare: mode, cloudflare_token: $('#cf-token').value.trim() });
+  if (r.ok) $('#cf-token').value = '';
+});
+setInterval(() => { if (location.hash === '#vzdalene') fetchRemote(); }, 3000);
+
 // ── Zalozky ──
 function ukazZalozku() {
   const chci = location.hash.slice(1);
@@ -467,6 +675,7 @@ function ukazZalozku() {
   document.querySelectorAll('[data-panel]').forEach(el => el.classList.toggle('hidden', el.dataset.panel !== id));
   document.querySelectorAll('[data-tab]').forEach(el => el.setAttribute('aria-selected', String(el.dataset.tab === id)));
   if (id === 'log') fetchLog();
+  if (id === 'vzdalene') fetchRemote();
 }
 
 // ── Log pristupu ──
@@ -512,7 +721,7 @@ function radek(e) {
     ['Tokens', e.tokens], ['Duration', e.duration_ms != null ? (e.duration_ms / 1000).toFixed(1) + ' s' : null],
     ['Error', e.error || e.detail?.error], ['Path', e.detail?.path], ['HTTP status', e.detail?.status],
     ['Valid for', e.detail?.ttl ? fmtRemaining(e.detail.ttl) : null], ['Approval source', e.detail?.source],
-    ['Client', e.user_agent], ['Prompt', e.summary || e.detail?.summary], ['Response', e.response],
+    ['Key', e.key_name || e.detail?.key], ['Client', e.user_agent], ['Prompt', e.summary || e.detail?.summary], ['Response', e.response],
   ].filter(([, v]) => v != null && v !== '');
   return `<tr data-key="${e.key}" class="border-b border-slate-100 cursor-pointer hover:bg-slate-50 align-top">
       <td class="py-1.5 pr-3 whitespace-nowrap">${new Date(e.at).toLocaleString(locale())}</td>

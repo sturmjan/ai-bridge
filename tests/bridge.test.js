@@ -204,3 +204,65 @@ test('panel odmitne cizi web', async () => {
   rebind.resume();
   assert.equal(rebind.statusCode, 403);
 });
+
+test('textovy klic: zadne nastroje, zadne sessions, jen claude, nejde rozsirit', async () => {
+  await setUsage(10);
+  const made = await (await gui('/ui/api/keys/create', { name: 'cizi', mode: 'chat' })).json();
+  assert.ok(made.token.startsWith('cabr_'));
+  const state = await (await gui('/ui/api/state')).json();
+  assert.ok(!JSON.stringify(state.keys).includes('hash'));
+  assert.ok(!fs.readFileSync(path.join(dir, 'bridge-config.json'), 'utf8').includes(made.token), 'token klice se neuklada');
+
+  const call = async (extra, headers = {}) => {
+    const r = await fetch(`http://127.0.0.1:${PORT}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + made.token, ...headers },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'ahoj' }], ...extra }),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+  await gui('/ui/api/approve', { ttl_sec: 600 });
+  const ok = await call({ workdir: os.tmpdir(), tools: ['Glob'] });
+  assert.equal(ok.status, 403, 'nastroje nad ramec klice');
+  assert.equal((await call({})).status, 200);
+  assert.equal((await call({ tools: ['Read'] })).status, 403);
+  assert.equal((await call({ session_id: 'sess-1' })).status, 400);
+  assert.equal((await call({ provider: 'codex' })).status, 403);
+
+  const ping = await (await fetch(`http://127.0.0.1:${PORT}/api/ping`, { headers: { Authorization: 'Bearer ' + made.token } })).json();
+  assert.equal(ping.key.mode, 'chat');
+  assert.deepEqual(ping.allowed_workdirs, []);
+  assert.deepEqual(ping.providers.map(p => p.id), ['claude']);
+
+  const id = state.keys.find(k => k.name === 'cizi').id;
+  await gui('/ui/api/keys/delete', { id });
+  assert.equal((await call({})).status, 401);
+});
+
+test('klic pro cteni nevyjde ze sve slozky', async () => {
+  await setUsage(10);
+  assert.equal((await gui('/ui/api/keys/create', { name: 'x', mode: 'read' })).status, 400);
+  const made = await (await gui('/ui/api/keys/create', { name: 'cte', mode: 'read', workdir: work })).json();
+  await gui('/ui/api/approve', { ttl_sec: 600 });
+  const call = (extra) => fetch(`http://127.0.0.1:${PORT}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + made.token },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'ahoj' }], ...extra }),
+  });
+  assert.equal((await call({})).status, 200);
+  assert.equal((await call({ workdir: dir })).status, 403);
+  assert.equal((await call({ tools: ['Bash'] })).status, 400);
+});
+
+test('plny klic neprojde tunelem, dokud to majitel nepovoli', async () => {
+  const ping = () => fetch(`http://127.0.0.1:${PORT}/api/ping`, { headers: { Authorization: 'Bearer test-token', 'X-Forwarded-For': '203.0.113.7' } });
+  assert.equal((await ping()).status, 403);
+  await gui('/ui/api/keys/main', { mode: 'full', remote: true, ca: true });
+  assert.equal((await ping()).status, 200);
+});
+
+test('hadani tokenu se po 20 pokusech zarazi', async () => {
+  const bad = () => fetch(`http://127.0.0.1:${PORT}/api/ping`, { headers: { Authorization: 'Bearer nic', 'X-Forwarded-For': '203.0.113.99' } });
+  for (let i = 0; i < 20; i++) assert.equal((await bad()).status, 401);
+  assert.equal((await bad()).status, 429);
+});

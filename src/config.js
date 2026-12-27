@@ -110,6 +110,16 @@ const DEFAULTS = {
   // Whitelist working dirs — Claude Code se nesmi spustit mimo tyto cesty.
   // Prazdne pole = vypnuty kontroler (NEDOPORUCUJE SE).
   allowed_workdirs: [],
+  // Rezim hlavniho tokenu (viz src/keys.js). Stare configy bez nej bezely s plnym
+  // pristupem, nove instalace zacinaji na 'chat'.
+  token_mode: 'full',
+  token_workdir: '',
+  // Smi hlavni token prichazet tunelem (pres proxy na tomto pocitaci)?
+  token_remote: false,
+  // Dalsi klice s vlastnim rezimem.
+  keys: [],
+  // Vzdaleny pristup, viz src/remote.js.
+  remote: { cloudflare: 'off', cloudflare_token: '' },
   // Co loggovat:
   log_level: 'info',
   // Poskytovatele, ktere smi klient pouzit, a ten vychozi (kdyz request neposle `provider`).
@@ -161,6 +171,9 @@ export function loadConfig() {
     const installerPort = readInstallerPort();
     const cfg = {
       ...DEFAULTS,
+      // Nova instalace zacina zavrena: jen tento pocitac a klic jen na text.
+      host: '127.0.0.1',
+      token_mode: 'chat',
       token: 'cabr_' + crypto.randomBytes(24).toString('hex'),
       ...(installerPort ? { port: installerPort } : {}),
     };

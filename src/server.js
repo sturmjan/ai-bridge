@@ -21,7 +21,6 @@
  *  - Electron: `import { startServer, stopServer } from './server.js'`
  *    a rizeni z main procesu (start/stop pres tray menu).
  */
-import crypto from 'node:crypto';
 import express from 'express';
 import http from 'node:http';
 import https from 'node:https';
@@ -35,12 +34,17 @@ import { tr, setLanguage, language, LANGUAGES } from './i18n.js';
 import {
   isApproved, getApproval, approve, revoke,
   addPending, listPending, denyPending, listApprovals, logRequest, getLog,
-  tokenHash, onPendingChange,
+  onPendingChange,
 } from './state.js';
 import {
   PROVIDERS, PROVIDER_IDS, RESTRICTED_TOOL_WHITELIST, CODEX_SANDBOXES, GEMINI_MODES,
 } from './providers/index.js';
 import { killAll } from './cli.js';
+import { tempDir } from './providers/common.js';
+import { findKey, keyHashes, publicKeys, checkKey, createKey, deleteKey, KEY_MODES } from './keys.js';
+import {
+  startCloudflare, stopCloudflare, setTailscale, remoteStatus, CLOUDFLARE_MODES,
+} from './remote.js';
 import { logAccess, queryEvents } from './events.js';
 import { guarded, refresh, snapshot, violation, normalizeLimits, UsageLimitError } from './usage.js';
 
@@ -70,6 +74,8 @@ export async function startServer({ events = null } = {}) {
 
   // ── App: external (CA) ────────────────────────────────────────────────
   const ext = express();
+  // Skutecnou adresu klienta verime jen proxy na tomto pocitaci (cloudflared, Tailscale).
+  ext.set('trust proxy', 'loopback');
   // Log pristupu: odmitnute pokusy a pingy (pozadavky na chat zapisuje audit).
   // Pred express.json, aby se zachytilo i nevalidni telo. Token se nikdy neloguje.
   ext.use((req, res, next) => {
@@ -78,7 +84,7 @@ export async function startServer({ events = null } = {}) {
     res.json = (body) => { error = body?.error || null; return json(body); };
     res.on('finish', () => {
       const code = res.statusCode;
-      const kind = code === 401 ? 'auth_failed'
+      const kind = code === 401 || (code === 429 && !req.key) ? 'auth_failed'
         : [400, 403, 404, 413].includes(code) ? 'rejected'
         : code === 200 && req.path === '/api/ping' ? 'ping' : null;
       if (!kind) return;
@@ -96,43 +102,64 @@ export async function startServer({ events = null } = {}) {
   });
   ext.use(express.json({ limit: '4mb' }));
 
+  // Hadani tokenu: po 20 neuspesich za 10 minut adresu na chvili odmitame.
+  const failures = new Map();
+  const WINDOW_MS = 10 * 60_000;
+
   function authMiddleware(req, res, next) {
     const auth = req.headers['authorization'] || '';
     const m = auth.match(/^Bearer\s+(.+)$/i);
     const token = m ? m[1].trim() : '';
-    const a = Buffer.from(token);
-    const b = Buffer.from(_config.token);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    let seen = failures.get(req.ip);
+    if (seen && Date.now() - seen.since > WINDOW_MS) { failures.delete(req.ip); seen = null; }
+    // Po prekroceni limitu uz token ani neporovnavame.
+    if (seen && seen.n >= 20) {
+      return res.status(429).json({ error: tr('Too many invalid tokens. Try again later.', 'Příliš mnoho neplatných tokenů. Zkus to později.') });
+    }
+    const key = findKey(_config, token);
+    if (!key) {
+      if (failures.size > 1000) failures.clear();
+      failures.set(req.ip, { since: seen?.since || Date.now(), n: (seen?.n || 0) + 1 });
       return res.status(401).json({ error: tr('Invalid token.', 'Neplatný token.') });
     }
-    req.bearerToken = token;
+    // Pres tunel prijde pozadavek z loopbacku s hlavickou X-Forwarded-For.
+    const viaProxy = !!req.headers['x-forwarded-for']
+      && /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress || '');
+    if (viaProxy && key.mode === 'full' && !key.remote) {
+      return res.status(403).json({ error: tr('This full-access key is not allowed through a tunnel. Allow it in the panel (Keys tab).', 'Tento klíč s plným přístupem nesmí přicházet tunelem. Povol to v panelu (záložka Klíče).') });
+    }
+    req.key = key;
     next();
   }
 
   ext.get('/api/ping', authMiddleware, (req, res) => {
+    const { key } = req;
     res.json({
       ok: true,
       version: VERSION,
-      approval_status: isApproved(req.bearerToken) ? 'approved' : 'unapproved',
-      approval: getApproval(req.bearerToken),
-      allowed_workdirs: _config.allowed_workdirs,
+      approval_status: isApproved(key.tokenHash) ? 'approved' : 'unapproved',
+      approval: getApproval(key.tokenHash),
+      key: { name: key.name, mode: key.mode },
+      // Cesty na disku se omezenym klicum neprozrazuji nad ramec jejich slozky.
+      allowed_workdirs: key.mode === 'full' ? _config.allowed_workdirs : (key.mode === 'read' ? [key.workdir] : []),
       // Klient podle toho pozna, ze muze poslat `tools` a bezet bez
       // bypassPermissions. Stara verze pole nema => klient odmitne bezet.
-      features: ['restricted_tools', 'providers', 'usage_limits'],
-      restricted_tools: RESTRICTED_TOOL_WHITELIST,
+      features: ['restricted_tools', 'providers', 'usage_limits', 'key_modes'],
+      restricted_tools: key.mode === 'chat' ? [] : RESTRICTED_TOOL_WHITELIST,
       default_provider: _config.default_provider,
-      providers: _config.enabled_providers.filter(id => PROVIDERS[id]).map(id => ({
-        id,
-        available: !!PROVIDERS[id].resolve(),
-        features: PROVIDERS[id].features,
-        usage: snapshot(id),
-      })),
+      providers: _config.enabled_providers
+        .filter(id => PROVIDERS[id] && (key.mode === 'full' || PROVIDERS[id].features.includes('restricted_tools')))
+        .map(id => ({
+          id,
+          available: !!PROVIDERS[id].resolve(),
+          features: PROVIDERS[id].features,
+          usage: snapshot(id),
+        })),
     });
   });
 
-  function inWhitelist(workdir) {
-    if (!_config.allowed_workdirs || _config.allowed_workdirs.length === 0) return true;
-    if (!workdir) return false;
+  /** Lezi `dir` uvnitr nektere z povolenych slozek? */
+  function isInside(dir, roots) {
     // Symlinky rozbalime, aby odkaz uvnitr povolene slozky nevedl ven.
     // Na Linuxu zalezi na velikosti pismen.
     const canon = (p) => {
@@ -140,20 +167,30 @@ export async function startServer({ events = null } = {}) {
       try { r = fs.realpathSync(r); } catch { /* neexistuje */ }
       return process.platform === 'win32' ? r.toLowerCase() : r;
     };
-    const norm = canon(workdir);
-    return _config.allowed_workdirs.some(allowed => {
-      const a = canon(allowed);
+    const norm = canon(dir);
+    return roots.some(root => {
+      const a = canon(root);
       return norm === a || norm.startsWith(a.endsWith(path.sep) ? a : a + path.sep);
     });
+  }
+
+  function inWhitelist(workdir) {
+    if (!_config.allowed_workdirs || _config.allowed_workdirs.length === 0) return true;
+    if (!workdir) return false;
+    return isInside(workdir, _config.allowed_workdirs);
   }
 
   ext.post('/api/chat', authMiddleware, async (req, res) => {
     const body = req.body || {};
     const messages = Array.isArray(body.messages) ? body.messages : [];
     // Bez `workdir` by CLI bezelo v adresari bridge a whitelist by se obesel.
-    const allowed  = _config.allowed_workdirs || [];
-    const workdir  = String(body.workdir || '').trim()
-      || allowed.find(d => fs.existsSync(d)) || allowed[0] || '';
+    const { key } = req;
+    const shared = key.mode !== 'full';
+    const allowed = _config.allowed_workdirs || [];
+    // Klic jen na cteni ma za hranici svou slozku, textovy klic zadnou nepotrebuje.
+    let workdir = String(body.workdir || '').trim()
+      || (key.mode === 'read' ? key.workdir : '')
+      || (shared ? '' : allowed.find(d => fs.existsSync(d)) || allowed[0] || '');
     const maxTurns = Math.max(1, Math.min(50, Number(body.max_turns) || 8));
     const ttl      = Math.max(60, Math.min(7 * 24 * 3600, Number(body.auth_ttl) || 28800));
     const sessionId = body.session_id ? String(body.session_id) : null;
@@ -169,7 +206,8 @@ export async function startServer({ events = null } = {}) {
       return res.status(403).json({ error: tr(`Provider ${providerId} is not enabled in the bridge.`, `Poskytovatel ${providerId} není v bridge povolený.`) });
     }
     const provider = PROVIDERS[providerId];
-    const userId    = parseInt(body.user_id, 10) || 0;
+    // Omezeny klic si nesmi vybrat, za koho bude v aplikaci jednat.
+    const userId    = shared ? 0 : parseInt(body.user_id, 10) || 0;
     const modelRaw  = String(body.model || '').trim();
     // Jak predat system prompt: `prefix` (vychozi, vlozi se do zpravy) nebo `replace`
     // (--system-prompt-file, nahradi vychozi system prompt Claude Code; pro chatboty).
@@ -186,13 +224,30 @@ export async function startServer({ events = null } = {}) {
           || !body.tools.every(t => typeof t === 'string' && RESTRICTED_TOOL_WHITELIST.includes(t))) {
         return res.status(400).json({ error: tr('tools may only contain: ', 'tools smí obsahovat jen: ') + RESTRICTED_TOOL_WHITELIST.join(', ') + '.' });
       }
-      if (!String(body.workdir || '').trim()) {
+      if (!shared && !String(body.workdir || '').trim()) {
         return res.status(400).json({ error: tr('Restricted mode (tools) requires workdir.', 'Omezený režim (tools) vyžaduje workdir.') });
       }
       if (sessionId) {
         return res.status(400).json({ error: tr('Restricted mode (tools) does not support session_id.', 'Omezený režim (tools) nepodporuje session_id.') });
       }
       restrictedTools = [...new Set(body.tools)];
+    }
+
+    if (shared) {
+      const modeTools = key.mode === 'read' ? RESTRICTED_TOOL_WHITELIST : [];
+      if (restrictedTools && !restrictedTools.every(t => modeTools.includes(t))) {
+        return res.status(403).json({ error: tr('This key may not use these tools.', 'Tento klíč tyto nástroje použít nesmí.') });
+      }
+      restrictedTools = restrictedTools || modeTools;
+      if (sessionId) {
+        return res.status(400).json({ error: tr('This key cannot resume sessions. Send the history in messages.', 'Tento klíč neumí navazovat relace. Posílej historii v messages.') });
+      }
+      if (key.mode === 'read' && !isInside(workdir, [key.workdir])) {
+        return res.status(403).json({ error: tr('Working directory is outside the folder of this key.', 'Working directory je mimo složku tohoto klíče.') });
+      }
+      if (!provider.features.includes('restricted_tools')) {
+        return res.status(403).json({ error: tr(`A ${key.mode} key works only with Claude.`, `Klíč ${key.mode} funguje jen s Claude.`) });
+      }
     }
 
     // Co poskytovatel neumi, odmitneme: tiche ignorovani by klienta oklamalo
@@ -204,7 +259,7 @@ export async function startServer({ events = null } = {}) {
       return res.status(400).json({ error: tr(`Provider ${providerId} does not support system_mode=replace.`, `Poskytovatel ${providerId} neumí system_mode=replace.`) });
     }
 
-    if (workdir && !inWhitelist(workdir)) {
+    if (!shared && workdir && !inWhitelist(workdir)) {
       return res.status(403).json({ error: tr('Working directory is outside the bridge whitelist.', 'Working directory je mimo whitelist na bridge.') });
     }
     // Whitelist znaku — jde primo do argv `--model <hodnota>` predaneho CLI,
@@ -217,20 +272,29 @@ export async function startServer({ events = null } = {}) {
       return res.status(400).json({ error: tr('messages is empty.', 'messages je prázdné.') });
     }
 
-    if (!isApproved(req.bearerToken)) {
+    if (!isApproved(key.tokenHash)) {
+      if (listPending().filter(p => p.tokenHash === key.tokenHash).length >= 5) {
+        return res.status(429).json({ error: tr('Too many requests are waiting for approval.', 'Na schválení už čeká příliš mnoho požadavků.') });
+      }
       const summary = String(messages[messages.length - 1]?.content || '').slice(0, 200);
+      const waiting = new AbortController();
+      const timer = setTimeout(() => waiting.abort(), 300_000);
+      res.on('close', () => waiting.abort());
       const verdictPromise = addPending({
-        token: req.bearerToken,
+        signal: waiting.signal,
+        tokenHash: key.tokenHash,
+        key: key.name,
+        mode: key.mode,
         fromIp: req.ip,
-        source: 'CA chat',
+        source: 'API',
         summary,
         workdir,
         ttl,
       });
-      const timeout = new Promise(resolve => setTimeout(() => resolve('timeout'), 300_000));
-      const verdict = await Promise.race([verdictPromise, timeout]);
+      const verdict = await verdictPromise;
+      clearTimeout(timer);
       if (verdict === 'timeout') {
-        logAccess('approval_timeout', { ip: req.ip, userAgent: req.headers['user-agent'], detail: { summary, workdir } });
+        logAccess('approval_timeout', { ip: req.ip, userAgent: req.headers['user-agent'], detail: { summary, workdir, key: key.name } });
       }
       if (verdict !== 'approved') {
         const reasons = {
@@ -246,6 +310,12 @@ export async function startServer({ events = null } = {}) {
     }
 
     const t0 = Date.now();
+    // Textovy klic bezi v prazdne docasne slozce, at nema v pracovnim adresari nic.
+    const sandbox = key.mode === 'chat' ? tempDir('aibridge-chat-') : null;
+    if (sandbox) workdir = sandbox.dir;
+    // Nastroje vlastni aplikace (MCP) jen kdyz je klic povoluje; klientske `tools`
+    // u plneho klice znamena omezeny rezim bez nich.
+    const useCa = shared ? key.ca : !restrictedTools && key.ca;
     try {
       const result = await guarded(provider, normalizeLimits(_config.limits), ({ onUsage, signal }) => provider.run({
         messages,
@@ -253,7 +323,8 @@ export async function startServer({ events = null } = {}) {
         maxTurns,
         sessionId,
         model,
-        ca: { caUrl: _config.ca_url || null, caToolToken: _config.ca_tool_token || null, userId },
+        ca: useCa ? { caUrl: _config.ca_url || null, caToolToken: _config.ca_tool_token || null, userId } : {},
+        shared,
         restrictedTools,
         systemMode,
         sandbox: providerId === 'codex' ? _config.codex_sandbox : _config.gemini_mode,
@@ -264,8 +335,8 @@ export async function startServer({ events = null } = {}) {
       const lastMsg = messages[messages.length - 1]?.content || '';
       logRequest({
         provider: providerId,
-        token: req.bearerToken,
-        tokenHash: tokenHash(req.bearerToken),
+        tokenHash: key.tokenHash,
+        keyName: key.name,
         fromIp: req.ip,
         fromIpRaw: req.socket?.remoteAddress || null,
         userAgent: req.headers['user-agent'],
@@ -308,8 +379,8 @@ export async function startServer({ events = null } = {}) {
       const limited = e instanceof UsageLimitError;
       logRequest({
         provider: providerId,
-        token: req.bearerToken,
-        tokenHash: tokenHash(req.bearerToken),
+        tokenHash: key.tokenHash,
+        keyName: key.name,
         fromIp: req.ip,
         fromIpRaw: req.socket?.remoteAddress || null,
         userAgent: req.headers['user-agent'],
@@ -327,7 +398,12 @@ export async function startServer({ events = null } = {}) {
       if (limited) {
         return res.status(429).json({ error: e.message, usage_limit: true, provider: providerId, resets_at: e.resetsAt });
       }
-      res.status(500).json({ error: e.message });
+      // Chyby CLI obsahuji cesty a nastaveni tohoto pocitace.
+      res.status(500).json({ error: shared
+        ? tr('The request failed. The owner of the bridge can see details in the access log.', 'Požadavek selhal. Podrobnosti vidí majitel bridge v logu přístupů.')
+        : e.message });
+    } finally {
+      sandbox?.cleanup();
     }
   });
 
@@ -371,6 +447,7 @@ export async function startServer({ events = null } = {}) {
         limits: normalizeLimits(_config.limits),
         language: language(),
       },
+      keys: publicKeys(_config),
       providers: PROVIDER_IDS.map(id => ({
         id,
         label: PROVIDERS[id].label,
@@ -395,10 +472,10 @@ export async function startServer({ events = null } = {}) {
     if (id) {
       const p = listPending().find(x => x.id === id);
       if (!p) return res.status(404).json({ error: tr('No such pending request.', 'Čekající žádost neexistuje.') });
-      approve(_config.token, ttlNum, 'manual');
+      approve(p.tokenHash, ttlNum, 'manual');
       return res.json({ ok: true });
     }
-    approve(_config.token, ttlNum, 'manual-preauth');
+    for (const hash of keyHashes(_config)) approve(hash, ttlNum, 'manual-preauth');
     res.json({ ok: true });
   });
 
@@ -410,15 +487,74 @@ export async function startServer({ events = null } = {}) {
   });
 
   gui.post('/ui/api/revoke', (_req, res) => {
-    revoke(_config.token);
+    for (const hash of keyHashes(_config)) revoke(hash);
     res.json({ ok: true });
   });
 
   gui.post('/ui/api/regen-token', (_req, res) => {
+    revoke(keyHashes(_config)[0]);
     const newTok = regenerateToken();
     _config.token = newTok;
-    revoke(newTok);
     res.json({ ok: true, token: newTok });
+  });
+
+  const keyError = (code) => (code === 'workdir'
+    ? tr('A read key needs an existing folder.', 'Klíč pro čtení potřebuje existující složku.')
+    : tr('Unknown key mode.', 'Neznámý režim klíče.'));
+
+  gui.post('/ui/api/keys/create', (req, res) => {
+    const body = req.body || {};
+    const bad = checkKey(body);
+    if (bad) return res.status(400).json({ error: keyError(bad) });
+    const { token } = createKey(_config, body);
+    saveConfig(_config);
+    res.json({ ok: true, token });
+  });
+
+  gui.post('/ui/api/keys/delete', (req, res) => {
+    const hash = deleteKey(_config, req.body?.id);
+    if (!hash) return res.status(404).json({ error: tr('No such key.', 'Klíč neexistuje.') });
+    revoke(hash);
+    saveConfig(_config);
+    res.json({ ok: true });
+  });
+
+  gui.post('/ui/api/keys/main', (req, res) => {
+    const { mode, workdir = '', remote, ca } = req.body || {};
+    const bad = checkKey({ mode, workdir });
+    if (bad) return res.status(400).json({ error: keyError(bad) });
+    // Schvaleni platilo pro puvodni rezim.
+    if (mode !== _config.token_mode) revoke(keyHashes(_config)[0]);
+    Object.assign(_config, { token_mode: mode, token_workdir: workdir, token_remote: !!remote, token_ca: !!ca });
+    saveConfig(_config);
+    res.json({ ok: true });
+  });
+
+  gui.get('/ui/api/remote', async (_req, res) => {
+    res.json(await remoteStatus(_config));
+  });
+
+  gui.post('/ui/api/remote', async (req, res) => {
+    const body = req.body || {};
+    try {
+      if (body.listen === '127.0.0.1' || body.listen === '0.0.0.0') {
+        _config.host = body.listen;
+        saveConfig(_config);
+      }
+      if (CLOUDFLARE_MODES.includes(body.cloudflare)) {
+        const token = String(body.cloudflare_token || '').trim() || _config.remote?.cloudflare_token || '';
+        _config.remote = { ..._config.remote, cloudflare: body.cloudflare, cloudflare_token: token };
+        saveConfig(_config);
+        startCloudflare(_config);
+      }
+      if (typeof body.tailscale === 'boolean') {
+        await setTailscale(_config, body.tailscale);
+        saveConfig(_config);
+      }
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
   });
 
   gui.post('/ui/api/refresh-usage', async (req, res) => {
@@ -508,6 +644,8 @@ export async function startServer({ events = null } = {}) {
     });
   });
 
+  startCloudflare(_config);
+
   return {
     extPort: _config.port,
     guiPort,
@@ -518,6 +656,7 @@ export async function startServer({ events = null } = {}) {
 
 export async function stopServer() {
   killAll();
+  stopCloudflare();
   const closeOne = (s) => new Promise(r => s ? s.close(() => r()) : r());
   await Promise.all([closeOne(extServer), closeOne(guiServer)]);
   extServer = null;
@@ -532,7 +671,7 @@ export function isRunning() {
 const isMainEntry = import.meta.url === url.pathToFileURL(process.argv[1] || '').href;
 if (isMainEntry) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(sig, () => { killAll(); process.exit(0); });
+    process.on(sig, () => { killAll(); stopCloudflare(); process.exit(0); });
   }
   startServer().catch(e => {
     console.error('[bridge] start failed:', e.message);

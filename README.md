@@ -25,6 +25,8 @@ graph LR
 
 - Choose the provider in the panel or per request (`provider`).
 - **Limit protection:** set how much of your session limit the bridge may use and when it stops. See [docs/LIMITS.md](docs/LIMITS.md).
+- Several keys, each limited to text only, reading one folder, or full access.
+- Remote access over Tailscale or Cloudflare Tunnel. See [docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
 - Manual approval with an expiry time, a whitelist of working folders, an access log with filters.
 - Panel, tray menu and messages in English and Czech.
 - Tools of your own app over MCP (Claude and Codex).
@@ -60,7 +62,7 @@ The first request waits until you approve it in the panel. Full reference: [docs
 
 ## Security
 
-A token plus your approval means the caller can read, write and (depending on the permissions you set) run commands on your computer. The folder whitelist only limits the starting working folder, **it is not a sandbox**. The API listens on all network interfaces by default (`host: 0.0.0.0`), so do not expose it to the internet without TLS and an allow list of known addresses. The panel listens on `127.0.0.1` only. Details: [docs/SECURITY.md](docs/SECURITY.md).
+A token plus your approval means the caller can read, write and (depending on the permissions you set) run commands on your computer. The folder whitelist only limits the starting working folder, **it is not a sandbox**. Give other people a text-only or read key, never a full one. A new installation listens on this computer only; reach it from outside through Tailscale or Cloudflare Tunnel. The panel listens on `127.0.0.1` only. Details: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Data
 
@@ -74,7 +76,7 @@ Set another path with `AIBRIDGE_DATA_DIR`.
 
 ## Documentation
 
-[Providers](docs/PROVIDERS.md) · [Limits](docs/LIMITS.md) · [Linux](docs/LINUX.md) · [API](docs/API.md) · [Integration](docs/INTEGRATION.md) · [Configuration](docs/CONFIGURATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+[Keys and remote access](docs/REMOTE_ACCESS.md) · [Providers](docs/PROVIDERS.md) · [Limits](docs/LIMITS.md) · [Linux](docs/LINUX.md) · [API](docs/API.md) · [Integration](docs/INTEGRATION.md) · [Configuration](docs/CONFIGURATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
 ## Development
 
@@ -96,6 +98,8 @@ Bridge neukládá žádné API klíče k AI službám. Používá přihlášení
 
 - Volba poskytovatele v panelu i v každém požadavku (`provider`).
 - **Ochrana limitů:** kolik % session limitu smí bridge spotřebovat a při kolika % se zastaví. Viz [docs/cs/LIMITS.md](docs/cs/LIMITS.md).
+- Víc klíčů, každý omezený na jen text, čtení jedné složky, nebo plný přístup.
+- Vzdálený přístup přes Tailscale nebo Cloudflare Tunnel. Viz [docs/cs/REMOTE_ACCESS.md](docs/cs/REMOTE_ACCESS.md).
 - Ruční schválení s dobou platnosti, whitelist pracovních složek, log přístupů s filtry.
 - Panel, tray menu a hlášky česky i anglicky.
 - Nástroje vlastní aplikace přes MCP (Claude a Codex).
@@ -106,6 +110,6 @@ Potřebuješ Node.js 20+ a aspoň jedno z uvedených CLI. Spuštění: `npm inst
 
 **Bezpečnost**
 
-Token plus schválení znamená, že volající může na tvém počítači číst, zapisovat a (podle nastaveného oprávnění) spouštět příkazy. Whitelist složek omezuje jen výchozí pracovní složku, **není to sandbox**. API ve výchozím stavu poslouchá na všech síťových rozhraních, nevystavuj ho do internetu bez TLS a omezení na známé adresy. Panel poslouchá jen na `127.0.0.1`.
+Token plus schválení znamená, že volající může na tvém počítači číst, zapisovat a (podle nastaveného oprávnění) spouštět příkazy. Whitelist složek omezuje jen výchozí pracovní složku, **není to sandbox**. Cizím lidem dávej jen textový nebo čtecí klíč, nikdy plný. Nová instalace poslouchá jen na tomto počítači, zvenku se k ní dostaneš přes Tailscale nebo Cloudflare Tunnel. Panel poslouchá jen na `127.0.0.1`.
 
-**Dokumentace česky:** [přehled](docs/cs/README.md) · [API](docs/cs/API.md) · [Integrace](docs/cs/INTEGRATION.md) · [Konfigurace](docs/cs/CONFIGURATION.md) · [Bezpečnost](docs/cs/SECURITY.md) · [Řešení potíží](docs/cs/TROUBLESHOOTING.md)
+**Dokumentace česky:** [přehled](docs/cs/README.md) · [Klíče a vzdálený přístup](docs/cs/REMOTE_ACCESS.md) · [API](docs/cs/API.md) · [Integrace](docs/cs/INTEGRATION.md) · [Konfigurace](docs/cs/CONFIGURATION.md) · [Bezpečnost](docs/cs/SECURITY.md) · [Řešení potíží](docs/cs/TROUBLESHOOTING.md)

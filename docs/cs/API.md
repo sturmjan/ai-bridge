@@ -1,5 +1,7 @@
 # API Reference — AI Bridge
 
+> Klíče mají režimy (`chat`, `read`, `full`), viz [REMOTE_ACCESS.md](REMOTE_ACCESS.md). `GET /api/ping` vrací `key: {name, mode}` a vlastnost `key_modes`. Omezený klíč dostane 403 na nástroje, poskytovatele a složky mimo svůj režim a 400 na `session_id`. Plný klíč přicházející tunelem dostane 403, pokud to nemá povolené. Příliš mnoho neplatných tokenů nebo čekajících schválení vrací 429.
+
 Přesná reference obou HTTP rozhraní. Všechny ukázky jsou **zkopírované ze skutečného
 běhu** verze `0.1.0` (ověřeno 23. 9. 2026). Pole pro poskytovatele a limity přibyla ve verzi `1.0.0`.
 

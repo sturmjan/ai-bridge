@@ -63,10 +63,9 @@ function legacyMap() {
   catch { return {}; }
 }
 
-/** Vrati id klienta pro dany token; pri prvnim pouziti ho zalozi. */
-function clientIdFor(token) {
+/** Vrati id klienta pro hash tokenu; pri prvnim pouziti ho zalozi. */
+function clientIdFor(h) {
   db();
-  const h = tokenHash(token);
   const map = legacyMap();
   if (map[h]) return map[h];
 
@@ -86,9 +85,9 @@ function clientIdFor(token) {
 
 // ── Schvaleni ───────────────────────────────────────────────────────────
 
-export function isApproved(token) {
+export function isApproved(hash) {
   db();
-  const cid = clientIdFor(token);
+  const cid = clientIdFor(hash);
   const row = get(
     `SELECT 1 FROM approvals
      WHERE client_id = ? AND revoked_at IS NULL AND expires_at > ?
@@ -98,9 +97,9 @@ export function isApproved(token) {
   return !!row;
 }
 
-export function getApproval(token) {
+export function getApproval(hash) {
   db();
-  const cid = clientIdFor(token);
+  const cid = clientIdFor(hash);
   const row = get(
     `SELECT granted_at, expires_at, ttl_sec, source FROM approvals
      WHERE client_id = ? AND revoked_at IS NULL AND expires_at > ?
@@ -116,10 +115,10 @@ export function getApproval(token) {
   };
 }
 
-export function approve(token, ttlSec, source = 'unknown') {
+export function approve(hash, ttlSec, source = 'unknown') {
   db();
   const ttl = Math.max(60, Math.min(7 * 24 * 3600, Number(ttlSec) || 28800));
-  const cid = clientIdFor(token);
+  const cid = clientIdFor(hash);
   const now = Date.now();
 
   transaction(() => {
@@ -131,9 +130,8 @@ export function approve(token, ttlSec, source = 'unknown') {
     logAuthEvent('approval_granted', { clientId: cid, detail: { ttl, source } });
   });
 
-  const h = tokenHash(token);
   for (const [id, p] of pending) {
-    if (p.tokenHash === h && typeof p.resolve === 'function') {
+    if (p.tokenHash === hash && typeof p.resolve === 'function') {
       p.resolve('approved');
       pending.delete(id);
     }
@@ -141,9 +139,9 @@ export function approve(token, ttlSec, source = 'unknown') {
   notify('approved', { ttl, source });
 }
 
-export function revoke(token) {
+export function revoke(hash) {
   db();
-  const cid = clientIdFor(token);
+  const cid = clientIdFor(hash);
   const now = Date.now();
   transaction(() => {
     run(`UPDATE approvals SET revoked_at = ?, revoke_reason = 'revoked manually'
@@ -151,9 +149,8 @@ export function revoke(token) {
     logAuthEvent('approval_revoked', { clientId: cid });
   });
 
-  const h = tokenHash(token);
   for (const [id, p] of pending) {
-    if (p.tokenHash === h && typeof p.resolve === 'function') {
+    if (p.tokenHash === hash && typeof p.resolve === 'function') {
       p.resolve('revoked');
       pending.delete(id);
     }
@@ -189,7 +186,9 @@ export function addPending(req) {
   const id = crypto.randomBytes(8).toString('hex');
   const entry = {
     id,
-    tokenHash: tokenHash(req.token),
+    tokenHash: req.tokenHash,
+    key:       req.key,
+    mode:      req.mode,
     fromIp:    req.fromIp,
     source:    req.source,
     summary:   req.summary || '',
@@ -199,10 +198,12 @@ export function addPending(req) {
   };
   return new Promise((resolve) => {
     pending.set(id, { ...entry, resolve });
+    // Po timeoutu nebo odpojeni klienta zadost zmizi, at neblokuje dalsi.
+    req.signal?.addEventListener('abort', () => { if (pending.delete(id)) resolve('timeout'); });
     logAuthEvent('approval_required', {
-      clientId: clientIdFor(req.token),
+      clientId: clientIdFor(req.tokenHash),
       ip: req.fromIp,
-      detail: { summary: entry.summary.slice(0, 200), workdir: entry.workdir },
+      detail: { summary: entry.summary.slice(0, 200), workdir: entry.workdir, key: entry.key },
     });
     notify('pending', entry);
   });
@@ -263,11 +264,7 @@ export function logRequest(entry = {}) {
 
   // Klienta odvodime z tokenu, kdyz je k dispozici; jinak z primo predaneho id.
   let clientId = entry.clientId ?? null;
-  if (clientId == null && entry.token) clientId = clientIdFor(entry.token);
-  if (clientId == null && entry.tokenHash) {
-    const map = legacyMap();
-    clientId = map[entry.tokenHash] ?? null;
-  }
+  if (clientId == null && entry.tokenHash) clientId = clientIdFor(entry.tokenHash);
 
   const prompt   = entry.prompt   ?? null;
   const response = entry.response ?? null;
@@ -285,8 +282,8 @@ export function logRequest(entry = {}) {
          response_chars, response_preview, response_full,
          status, error_code, error,
          in_tokens, out_tokens, cache_create_tokens, cache_read_tokens, total_tokens,
-         cost_usd, tool_count, provider, user_agent)
-       VALUES (?,?,?,?,?, ?,?,?,?,?,?,?,?, ?,?,?, ?,?,?, ?,?,?, ?,?,?,?,?, ?,?,?,?)`,
+         cost_usd, tool_count, provider, user_agent, key_name)
+       VALUES (?,?,?,?,?, ?,?,?,?,?,?,?,?, ?,?,?, ?,?,?, ?,?,?, ?,?,?,?,?, ?,?,?,?,?)`,
       [
         rid, clientId, started, now, entry.duration_ms ?? (now - started),
         entry.fromIp ?? null, entry.fromIpRaw ?? null, entry.caUserId ?? null,
@@ -302,6 +299,7 @@ export function logRequest(entry = {}) {
         entry.tool_count ?? (Array.isArray(entry.toolCalls) ? entry.toolCalls.length : null),
         entry.provider ?? null,
         entry.userAgent ? String(entry.userAgent).slice(0, 200) : null,
+        entry.keyName ?? null,
       ]
     );
     const reqId = get('SELECT id FROM requests WHERE public_id = ?', [rid]).id;

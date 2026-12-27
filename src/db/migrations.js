@@ -219,4 +219,9 @@ CREATE INDEX idx_budget_events_at ON budget_events(at);
     name: 'user_agent',
     sql: 'ALTER TABLE requests ADD COLUMN user_agent TEXT;',
   },
+  {
+    version: 4,
+    name: 'key_name',
+    sql: 'ALTER TABLE requests ADD COLUMN key_name TEXT;',
+  },
 ];

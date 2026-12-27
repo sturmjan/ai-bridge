@@ -5,7 +5,8 @@
  * CLI spoustime sami a prompt posilame pres stdin.
  */
 import { tr } from '../i18n.js';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
+import { USER_DATA_DIR } from '../config.js';
 import path from 'node:path';
 import { findExecutable, spawnCli, readNdjson, nodeEnv } from '../cli.js';
 import {
@@ -58,6 +59,20 @@ function readRateLimit(msg) {
 const resolve = () => findExecutable('claude', 'CLAUDE_CODE_PATH');
 
 /**
+ * CLI samo pridava do kontextu e-mail prihlaseneho uctu. Kdyz majitel ulozi
+ * token z `claude setup-token` do souboru `claude-shared-token` v datove slozce,
+ * sdilene klice bezi s oddelenym nastavenim a timto tokenem.
+ */
+function sharedEnv() {
+  const env = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' };
+  try {
+    const token = readFileSync(path.join(USER_DATA_DIR, 'claude-shared-token'), 'utf8').trim();
+    if (token) Object.assign(env, { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CONFIG_DIR: path.join(USER_DATA_DIR, 'claude-shared') });
+  } catch { /* soubor neni */ }
+  return env;
+}
+
+/**
  * Zjisti aktualni vytizeni limitu miniaturnim dotazem (~700 tokenu na Haiku).
  * Jina cesta, jak se k cislu dostat bez cteni prihlasovacich udaju, neni.
  */
@@ -78,7 +93,7 @@ async function probe() {
 
 async function run({
   messages, workdir, maxTurns = 8, sessionId = null, model = null, ca = {},
-  restrictedTools = null, systemMode = 'prefix', onUsage, signal,
+  restrictedTools = null, systemMode = 'prefix', shared = false, onUsage, signal,
 }) {
   const bin = resolve();
   if (!bin) throw new Error(tr('Claude CLI not found. Install it: npm i -g @anthropic-ai/claude-code', 'Claude CLI nenalezeno. Nainstaluj: npm i -g @anthropic-ai/claude-code'));
@@ -97,8 +112,9 @@ async function run({
 
   const tmp = tempDir('aibridge-claude-');
   try {
-    let env = {};
-    const mcpEnv = restricted ? null : caEnv(ca);
+    // shared = klic pro nekoho jineho: zadne CLAUDE.md a pokud to jde, oddelene prihlaseni.
+    let env = shared ? sharedEnv() : {};
+    const mcpEnv = caEnv(ca);
     if (mcpEnv) {
       const cfgPath = path.join(tmp.dir, '.mcp.json');
       writeFileSync(cfgPath, JSON.stringify({
@@ -107,14 +123,16 @@ async function run({
         },
       }, null, 2), 'utf8');
       args.push('--mcp-config', cfgPath, '--allowedTools', `${MCP_TOOL_PREFIX}*`);
-      env = mcpEnv;
+      env = { ...env, ...mcpEnv };
     }
 
     // `replace`: system prompt ze souboru NAHRADI vychozi osobnost Claude Code.
+    // Sdileny klic nedostane vychozi system prompt Claude Code (popisuje tento pocitac).
+    const replace = shared || (systemMode === 'replace' && system);
     let input = withSystem(system, prompt);
-    if (systemMode === 'replace' && system) {
+    if (replace) {
       const file = path.join(tmp.dir, 'system.txt');
-      writeFileSync(file, system, 'utf8');
+      writeFileSync(file, system || 'You are a helpful assistant.', 'utf8');
       args.push('--system-prompt-file', file);
       input = prompt;
     }
