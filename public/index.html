@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI Bridge</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/dist/styles.css">
+</head>
+<body class="bg-slate-50 text-slate-800" style="visibility:hidden">
+<div class="max-w-5xl mx-auto p-6">
+
+  <header class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-bold text-slate-900">AI Bridge</h1>
+      <p class="text-sm text-slate-500">A local bridge between your apps and the AI tools on this computer (Claude Code, OpenAI Codex, Google Gemini).</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <select id="lang" aria-label="Language" class="border border-slate-300 rounded-lg text-xs px-2 py-1"><option value="en">English</option><option value="cs">Čeština</option></select>
+      <div id="status-badge" class="text-xs font-medium px-3 py-1 rounded-full bg-slate-200 text-slate-700">loading…</div>
+    </div>
+  </header>
+
+  <!-- Pending approvals -->
+  <section id="pending-section" class="bg-white border border-rose-300 rounded-2xl p-5 mb-6 hidden">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="w-3 h-3 rounded-full bg-rose-500 pulse-ring"></div>
+      <h2 class="font-semibold text-rose-700">Request waiting for approval</h2>
+    </div>
+    <div id="pending-list" class="space-y-3"></div>
+  </section>
+
+  <nav role="tablist" class="flex flex-wrap gap-1 border-b border-slate-200 mb-6">
+    <button type="button" role="tab" data-tab="prehled" class="tab">Overview<span data-dot="prehled" class="hidden ml-1 text-amber-600">●</span></button>
+    <button type="button" role="tab" data-tab="poskytovatele" class="tab">Providers<span data-dot="poskytovatele" class="hidden ml-1 text-amber-600">●</span></button>
+    <button type="button" role="tab" data-tab="limity" class="tab">Limits<span data-dot="limity" class="hidden ml-1 text-amber-600">●</span></button>
+    <button type="button" role="tab" data-tab="pristup" class="tab">Folders and tools<span data-dot="pristup" class="hidden ml-1 text-amber-600">●</span></button>
+    <button type="button" role="tab" data-tab="log" class="tab">Access log<span data-dot="log" class="hidden ml-1 text-amber-600">●</span></button>
+  </nav>
+
+  <div data-panel="prehled" class="hidden">
+  <!-- Approval status -->
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">Active approval</h2>
+    <div id="approval-status" class="text-sm text-slate-600">none</div>
+    <div class="mt-4 flex flex-wrap gap-2">
+      <select id="ttl-select" class="border border-slate-300 rounded-lg text-sm px-3 py-2">
+        <option value="300">5 minutes</option>
+        <option value="1800">30 minutes</option>
+        <option value="3600">1 hour</option>
+        <option value="14400">4 hours</option>
+        <option value="28800" selected>8 hours</option>
+        <option value="86400">24 hours</option>
+        <option value="604800">7 days</option>
+      </select>
+      <button id="btn-preauth" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Pre-approve token</button>
+      <button id="btn-revoke"  class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-medium px-4 py-2 rounded-lg">Revoke approval</button>
+    </div>
+  </section>
+
+  <!-- Token -->
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">Bearer token</h2>
+    <p data-i18n="tokenHelp" class="text-xs text-slate-500 mb-2">Paste it into the app that calls the bridge. Do not share it with anyone.</p>
+    <div class="flex items-center gap-2">
+      <code id="token-field" class="flex-1 font-mono text-xs bg-slate-100 px-3 py-2 rounded-lg select-all break-all">…</code>
+      <button id="btn-copy"  class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">Copy</button>
+      <button id="btn-regen" class="bg-amber-100 hover:bg-amber-200 text-amber-800 text-xs px-3 py-2 rounded-lg">Generate new</button>
+    </div>
+  </section>
+
+  </div>
+
+  <div data-panel="poskytovatele" class="hidden">
+  <!-- Poskytovatele -->
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">AI provider</h2>
+    <p data-i18n="provHelp" class="text-xs text-slate-500 mb-3">Checked providers may be used. The default one is used when a request does not name another (<code>provider</code>).</p>
+    <div id="providers" class="space-y-3"></div>
+    <div class="grid sm:grid-cols-2 gap-3 mt-4">
+      <label class="block text-xs font-medium text-slate-700">Codex permissions
+        <select id="codex-sandbox" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+          <option value="read-only">read only</option>
+          <option value="workspace-write">write in the working folder</option>
+          <option value="danger-full-access">full access to the computer</option>
+        </select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Gemini permissions
+        <select id="gemini-mode" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+          <option value="plan">plan and read only</option>
+          <option value="accept-edits">edit files</option>
+          <option value="full">approve everything (including commands)</option>
+        </select>
+      </label>
+    </div>
+    <div class="mt-3 flex items-center justify-end gap-3">
+      <span id="prov-neulozeno" class="hidden text-xs font-medium text-amber-700 bg-amber-100 px-2 py-1 rounded-md">not saved</span>
+      <button id="btn-save-prov" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Save providers</button>
+    </div>
+  </section>
+
+  </div>
+
+  <div data-panel="limity" class="hidden">
+  <!-- Limity -->
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">Limit protection</h2>
+    <p class="text-xs text-slate-500 mb-3">Percentages of the window reported by the provider (session = 5 hours for Claude). Once reached, the bridge rejects new requests and stops running ones.</p>
+    <label class="flex items-center gap-2 text-sm mb-3"><input id="lim-enabled" type="checkbox"> Watch limits</label>
+    <div class="grid sm:grid-cols-3 gap-3">
+      <label class="block text-xs font-medium text-slate-700">The bridge may use at most (% of session limit)
+        <input id="lim-share" type="number" min="1" max="100" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Stop when the total session usage reaches (%)
+        <input id="lim-stop" type="number" min="1" max="100" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Stop when the weekly usage reaches (%)
+        <input id="lim-weekly" type="number" min="1" max="100" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+    </div>
+    <label class="flex items-center gap-2 text-sm mt-3"><input id="lim-unknown" type="checkbox"> Reject the request when usage cannot be measured</label>
+    <div class="mt-3 flex items-center justify-end gap-3">
+      <span id="lim-neulozeno" class="hidden text-xs font-medium text-amber-700 bg-amber-100 px-2 py-1 rounded-md">not saved</span>
+      <button id="btn-save-lim" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Save limits</button>
+    </div>
+  </section>
+
+  </div>
+
+  <div data-panel="pristup" class="hidden">
+  <!-- Whitelist workdirs -->
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">Whitelist working directories</h2>
+    <p class="text-xs text-slate-500 mb-2">The AI may not run outside these paths (subfolders are fine). An empty list means no restriction (NOT RECOMMENDED).</p>
+    <textarea id="workdirs" rows="4" class="w-full border border-slate-300 rounded-lg text-sm font-mono p-3" placeholder="C:\projects\foo&#10;C:\projects\bar"></textarea>
+    <div class="mt-2 flex items-center justify-end gap-3">
+      <span id="wd-neulozeno" class="hidden text-xs font-medium text-amber-700 bg-amber-100 px-2 py-1 rounded-md">not saved - click Save (or Ctrl+Enter)</span>
+      <button id="btn-save-wd" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Save</button>
+    </div>
+  </section>
+
+  <!-- CA tools (MCP) -->
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-3">CA tools over MCP</h2>
+    <p data-i18n="caHelp" class="text-xs text-slate-500 mb-3">
+      Works with Claude and Codex; Gemini does not support these tools yet. Without it the AI only works with ordinary files
+      (Read/Edit/Bash). With it the AI gets your app's tools (<code>list_sites</code>, <code>propose_article_brief</code>,
+      <code>draft_article</code>, <code>wp_create_post</code>, <code>search_stock_photos</code>, <code>wp_set_featured_image</code>,
+      <code>wp_get_categories</code>) and can run a complete "write an article" workflow in chat.
+    </p>
+    <div class="space-y-3">
+      <div>
+        <label class="block text-xs font-medium text-slate-700 mb-1">CA URL</label>
+        <input id="ca-url" type="text" placeholder="https://app.example.com" class="w-full border border-slate-300 rounded-lg text-sm font-mono px-3 py-2">
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-slate-700 mb-1">CA tools token</label>
+        <input id="ca-tool-token" type="password" placeholder="cabt_..." class="w-full border border-slate-300 rounded-lg text-sm font-mono px-3 py-2">
+        <p data-i18n="caTokenHelp" class="text-xs text-slate-500 mt-1">You find the token in your app: <em>Settings → AI → Claude Code → CA tools API token</em>.</p>
+      </div>
+      <div class="flex items-center justify-end gap-3">
+        <span id="ca-neulozeno" class="hidden text-xs font-medium text-amber-700 bg-amber-100 px-2 py-1 rounded-md">not saved</span>
+        <button id="btn-save-ca" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Save CA connection</button>
+      </div>
+    </div>
+  </section>
+
+  </div>
+
+  <div data-panel="log" class="hidden">
+  <section class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="font-semibold text-slate-900 mb-1">Access log</h2>
+    <p class="text-xs text-slate-500 mb-3">Every connection from an app: token sign-ins, rejected attempts, approvals and requests. Click a row to see details.</p>
+    <form id="filters" class="grid sm:grid-cols-4 gap-3 mb-3">
+      <label class="block text-xs font-medium text-slate-700">Event
+        <select name="kind" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2"><option value="">all</option><option value="request">request</option><option value="ping">connection test</option><option value="auth_failed">invalid token</option><option value="rejected">rejected input</option><option value="approval_required">approval request</option><option value="approval_granted">approved</option><option value="approval_denied">denied</option><option value="approval_timeout">nobody approved</option><option value="approval_revoked">approval revoked</option></select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Result
+        <select name="result" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2"><option value="">all</option><option value="ok">ok</option><option value="blocked">blocked</option><option value="error">error</option><option value="waiting">waiting</option></select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Provider
+        <select name="provider" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2"><option value="">all</option><option value="claude">claude</option><option value="codex">codex</option><option value="gemini">gemini</option></select>
+      </label>
+      <label class="block text-xs font-medium text-slate-700">IP address
+        <input name="ip" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2 font-mono" placeholder="e.g. 82.198.">
+      </label>
+      <label class="block text-xs font-medium text-slate-700">From
+        <input name="from" type="date" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+      <label class="block text-xs font-medium text-slate-700">To
+        <input name="to" type="date" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+      <label class="block text-xs font-medium text-slate-700 sm:col-span-2">Search text
+        <input name="q" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2" placeholder="prompt, response, error, folder, client">
+      </label>
+    </form>
+    <div class="flex items-center justify-between mb-2">
+      <span id="log-count" class="text-xs text-slate-500"></span>
+      <button id="btn-clear" type="button" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">Clear filters</button>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="w-full text-xs">
+        <thead><tr class="text-left text-slate-500 border-b border-slate-200">
+          <th class="py-2 pr-3">Time</th><th class="py-2 pr-3">Event</th><th class="py-2 pr-3">Result</th><th class="py-2 pr-3">IP</th><th class="py-2">Description</th>
+        </tr></thead>
+        <tbody id="log"></tbody>
+      </table>
+    </div>
+    <div class="flex items-center justify-end gap-3 mt-3">
+      <button id="btn-prev" type="button" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg disabled:opacity-40">Newer</button>
+      <span id="log-page" class="text-xs text-slate-500"></span>
+      <button id="btn-next" type="button" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg disabled:opacity-40">Older</button>
+    </div>
+  </section>
+  </div>
+
+  <footer class="text-center text-xs text-slate-400 mt-8">
+    AI Bridge v<span id="version">?</span> · the panel listens on 127.0.0.1 only · <a href="https://github.com/sturmjan/ai-bridge#readme" target="_blank" class="underline">documentation</a>
+  </footer>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let state = {};
+
+// ── Jazyk ── zdrojovy text je anglicky, CS je preklad podle nej.
+let LANG = 'en';
+const CS = {
+  'A local bridge between your apps and the AI tools on this computer (Claude Code, OpenAI Codex, Google Gemini).': 'Lokální most mezi tvými aplikacemi a AI nástroji na tomto počítači (Claude Code, OpenAI Codex, Google Gemini).',
+  'loading…': 'načítám…', 'Request waiting for approval': 'Čekající žádost o schválení',
+  'Overview': 'Přehled', 'Providers': 'Poskytovatelé', 'Limits': 'Limity', 'Folders and tools': 'Složky a nástroje', 'Access log': 'Log přístupů',
+  'Active approval': 'Aktivní schválení', 'none': 'žádné',
+  '5 minutes': '5 minut', '30 minutes': '30 minut', '1 hour': '1 hodina', '4 hours': '4 hodiny', '8 hours': '8 hodin', '24 hours': '24 hodin', '7 days': '7 dní',
+  'Pre-approve token': 'Předem schválit token', 'Revoke approval': 'Zrušit schválení',
+  'Copy': 'Kopírovat', 'Generate new': 'Vygenerovat nový', 'AI provider': 'Poskytovatel AI',
+  'Codex permissions': 'Oprávnění Codexu', 'read only': 'jen číst', 'write in the working folder': 'zapisovat v pracovní složce', 'full access to the computer': 'plný přístup k počítači',
+  'Gemini permissions': 'Oprávnění Gemini', 'plan and read only': 'jen plánovat a číst', 'edit files': 'upravovat soubory', 'approve everything (including commands)': 'schvalovat všechno (i příkazy)',
+  'not saved': 'neuloženo', 'Save providers': 'Uložit poskytovatele', 'Limit protection': 'Ochrana limitů',
+  'Percentages of the window reported by the provider (session = 5 hours for Claude). Once reached, the bridge rejects new requests and stops running ones.': 'Procenta z okna, které hlásí poskytovatel (session = u Claude 5 hodin). Po dosažení bridge odmítne nové požadavky a běžící ukončí.',
+  'Watch limits': 'Hlídat limity', 'The bridge may use at most (% of session limit)': 'Bridge smí spotřebovat nejvýš (% session limitu)',
+  'Stop when the total session usage reaches (%)': 'Zastavit, když je session limit celkem na (%)', 'Stop when the weekly usage reaches (%)': 'Zastavit, když je týdenní limit na (%)',
+  'Reject the request when usage cannot be measured': 'Když spotřebu nejde změřit, požadavek odmítnout', 'Save limits': 'Uložit limity',
+  'The AI may not run outside these paths (subfolders are fine). An empty list means no restriction (NOT RECOMMENDED).': 'AI se nesmí spustit mimo tyto cesty (i jejich podadresáře jsou OK). Prázdný seznam = bez omezení (NEDOPORUČENO).',
+  'not saved - click Save (or Ctrl+Enter)': 'neuloženo, klikni Uložit (nebo Ctrl+Enter)', 'Save': 'Uložit',
+  'CA tools over MCP': 'CA tools přes MCP', 'Save CA connection': 'Uložit CA propojení',
+  'Every connection from an app: token sign-ins, rejected attempts, approvals and requests. Click a row to see details.': 'Každé připojení aplikace: přihlášení tokenem, odmítnuté pokusy, schvalování a požadavky. Kliknutím na řádek zobrazíš podrobnosti.',
+  'Event': 'Událost', 'Result': 'Výsledek', 'Provider': 'Poskytovatel', 'all': 'všechny', 'request': 'požadavek', 'connection test': 'test spojení', 'invalid token': 'neplatný token',
+  'rejected input': 'odmítnutý vstup', 'approval request': 'žádost o schválení', 'approved': 'schváleno', 'denied': 'zamítnuto', 'nobody approved': 'nikdo neschválil', 'approval revoked': 'schválení zrušeno',
+  'ok': 'v pořádku', 'blocked': 'zablokováno', 'error': 'chyba', 'waiting': 'čekalo',
+  'IP address': 'IP adresa', 'e.g. 82.198.': 'např. 82.198.', 'From': 'Od', 'To': 'Do', 'Search text': 'Hledat v textu',
+  'prompt, response, error, folder, client': 'prompt, odpověď, chyba, složka, klient', 'Clear filters': 'Zrušit filtry',
+  'Time': 'Čas', 'Description': 'Popis', 'Newer': 'Novější', 'Older': 'Starší',
+  '· the panel listens on 127.0.0.1 only ·': '· panel běží jen na 127.0.0.1 ·', 'documentation': 'dokumentace',
+  // dynamicke texty
+  '{n} days': '{n} dní', 'Saving failed.': 'Uložení selhalo.', 'Saved': 'Uloženo', 'resets {when}': 'obnoví se {when}',
+  'default': 'výchozí', 'installed': 'nainstalováno', 'missing': 'chybí', 'default model': 'výchozí model',
+  'Costs about 700 tokens': 'Stojí zhruba 700 tokenů', 'Free': 'Zdarma', 'Measure': 'Změřit', 'Measuring…': 'Měřím…', 'Install:': 'Instalace:',
+  'Session limit': 'Session limit', 'of which the bridge': 'z toho bridge', 'Weekly limit': 'Týdenní limit', 'Stopped:': 'Zastaveno:',
+  'waiting for approval ({n})': 'čeká na schválení ({n})', 'approved · {t}': 'schváleno · {t}', 'ready': 'připraven',
+  'Approve (for {t})': 'Schválit (na {t})', 'Deny': 'Zamítnout', 'Active': 'Aktivní', '· {t} left (source: {s})': '· zbývá {t} (zdroj: {s})',
+  'No active approval. A prompt appears when an app sends a request.': 'Žádné aktivní schválení. Při příchodu požadavku z aplikace se zobrazí výzva.',
+  'Records found: {n}': 'Nalezeno záznamů: {n}', 'page {p} of {t}': 'strana {p} z {t}', 'Nothing matches.': 'Nic neodpovídá.',
+  'Model': 'Model', 'Folder': 'Složka', 'Tokens': 'Tokeny', 'Duration': 'Trvání', 'Error': 'Chyba', 'Path': 'Cesta', 'HTTP status': 'HTTP stav',
+  'Valid for': 'Platnost', 'Approval source': 'Zdroj schválení', 'Client': 'Klient', 'Prompt': 'Zadání', 'Response': 'Odpověď', 'No further details.': 'Bez dalších údajů.',
+  'Revoke the current approval?': 'Zrušit aktuální schválení?',
+  'Generate a new token? The current one stops working and you have to paste the new one into your app.': 'Vygenerovat nový token? Stávající přestane fungovat a musíš ho znovu vložit do aplikace.',
+  'Unsaved changes will be lost. Switch the language anyway?': 'Neuložené změny se ztratí. Opravdu přepnout jazyk?',
+  'Copied': 'Zkopírováno', 'At least one provider must stay enabled.': 'Aspoň jeden poskytovatel musí zůstat povolený.',
+};
+// Odstavce se znackami uvnitr se prekladaji cele.
+const CS_HTML = {
+  tokenHelp: 'Vlož do aplikace, která bridge volá. Nikomu ho neposkytuj.',
+  provHelp: 'Zaškrtnutí poskytovatelé smí být použiti. Výchozí se použije, když požadavek sám neřekne jiného (<code>provider</code>).',
+  caHelp: 'Funguje s Claude a Codexem, Gemini tyto nástroje zatím neumí. Bez vyplnění AI zvládne jen běžné soubory (Read/Edit/Bash). S vyplněním získá přístup k CA nástrojům (<code>list_sites</code>, <code>propose_article_brief</code>, <code>draft_article</code>, <code>wp_create_post</code>, <code>search_stock_photos</code>, <code>wp_set_featured_image</code>, <code>wp_get_categories</code>) a může v chatu plnohodnotně spustit workflow „napiš článek" s brief kartou a tlačítkem Publikovat.',
+  caTokenHelp: 'Token najdeš ve své aplikaci: <em>Nastavení → AI → Claude Code → CA tools API token</em>.',
+};
+const T = (en, vars = {}) => ((LANG === 'cs' && CS[en]) || en).replace(/\{(\w+)\}/g, (m, k) => vars[k] ?? m);
+const locale = () => (LANG === 'cs' ? 'cs-CZ' : 'en-GB');
+
+/** Jednorazovy preklad statickych textu; zmena jazyka stranku nacte znovu. */
+function prelozStranku() {
+  document.documentElement.lang = LANG;
+  $('#lang').value = LANG;
+  if (LANG !== 'cs') return;
+  document.querySelectorAll('[data-i18n]').forEach(el => { el.innerHTML = CS_HTML[el.dataset.i18n] || el.innerHTML; });
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement.closest('script, #lang, [data-i18n]')) continue;
+    const key = n.nodeValue.replace(/\s+/g, ' ').trim();
+    if (CS[key]) n.nodeValue = n.nodeValue.replace(n.nodeValue.trim(), () => CS[key]);
+  }
+  document.querySelectorAll('[placeholder]').forEach(el => { el.placeholder = T(el.placeholder); });
+}
+
+async function fetchState() {
+  try {
+    const r = await fetch('/ui/api/state');
+    state = await r.json();
+    render();
+  } catch (e) {
+    $('#status-badge').textContent = 'offline';
+    $('#status-badge').className = 'text-xs font-medium px-3 py-1 rounded-full bg-rose-100 text-rose-700';
+  }
+}
+
+function fmtRemaining(sec) {
+  if (sec < 60) return sec + ' s';
+  if (sec < 3600) return Math.round(sec / 60) + ' min';
+  if (sec < 86400) return (sec / 3600).toFixed(1) + ' h';
+  return T('{n} days', { n: Math.round(sec / 86400) });
+}
+
+// Stav se tahá ze serveru kazde 2 s. Skupinu poli, ve ktere uzivatel neco
+// zmenil a neulozil, proto neprepisujeme.
+const SKUPINY = {
+  wd:   ['#workdirs'],
+  ca:   ['#ca-url', '#ca-tool-token'],
+  prov: ['#providers', '#codex-sandbox', '#gemini-mode'],
+  lim:  ['#lim-enabled', '#lim-share', '#lim-stop', '#lim-weekly', '#lim-unknown'],
+};
+const rozepsano = new Set();
+
+function oznac(skupina, stav) {
+  stav ? rozepsano.add(skupina) : rozepsano.delete(skupina);
+  $('#' + skupina + '-neulozeno').classList.toggle('hidden', !stav);
+  // Tecka u zalozky, aby neulozena zmena nezapadla po prepnuti jinam.
+  const zalozka = { wd: 'pristup', ca: 'pristup', prov: 'poskytovatele', lim: 'limity' }[skupina];
+  const zbyva = [...rozepsano].some(x => ({ wd: 'pristup', ca: 'pristup', prov: 'poskytovatele', lim: 'limity' }[x]) === zalozka);
+  $(`[data-dot="${zalozka}"]`).classList.toggle('hidden', !zbyva);
+}
+
+function nastavPole(skupina, sel, hodnota) {
+  const el = $(sel);
+  if (document.activeElement === el || rozepsano.has(skupina)) return;
+  if (el.type === 'checkbox') el.checked = !!hodnota; else el.value = hodnota;
+}
+
+async function uloz(skupina, tlacitko, body) {
+  const r = await postJson('/ui/api/save-config', body);
+  if (!r.ok) return alert(r.error || T('Saving failed.'));
+  oznac(skupina, false);
+  const puvodni = tlacitko.textContent;
+  tlacitko.textContent = T('Saved');
+  setTimeout(() => tlacitko.textContent = puvodni, 1200);
+  fetchState();
+}
+
+function pruh(label, win, strop) {
+  if (!win) return '';
+  const pct = Math.min(100, win.pct);
+  const barva = pct >= strop ? 'bg-rose-500' : pct >= strop * 0.75 ? 'bg-amber-500' : 'bg-emerald-500';
+  const reset = win.resetsAt ? ' · ' + T('resets {when}', { when: new Date(win.resetsAt).toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) }) : '';
+  return `<div class="mt-2">
+    <div class="flex justify-between text-xs text-slate-500"><span>${label}${reset}</span><span>${win.pct} %</span></div>
+    <div class="h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${barva}" style="width:${pct}%"></div></div>
+  </div>`;
+}
+
+function renderProviders() {
+  const box = $('#providers');
+  // Prekresleni by smazalo rozdelanou volbu i fokus.
+  if (rozepsano.has('prov') || box.contains(document.activeElement)) return;
+  const cfg = state.config, lim = cfg.limits;
+  box.innerHTML = state.providers.map(p => {
+    const u = p.usage;
+    const okno = u.session?.minutes ? (u.session.minutes >= 1440 ? T('{n} days', { n: Math.round(u.session.minutes / 1440) }) : Math.round(u.session.minutes / 60) + ' h') : '';
+    return `<div class="border border-slate-200 rounded-xl p-3">
+      <div class="flex flex-wrap items-center gap-3">
+        <label class="flex items-center gap-2 text-sm font-medium"><input type="checkbox" data-enabled="${p.id}" ${cfg.enabled_providers.includes(p.id) ? 'checked' : ''}> ${escapeHtml(p.label)}</label>
+        <label class="flex items-center gap-1 text-xs text-slate-600"><input type="radio" name="default-provider" value="${p.id}" ${cfg.default_provider === p.id ? 'checked' : ''}> ${T('default')}</label>
+        <span class="text-xs px-2 py-0.5 rounded-full ${p.available ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${p.available ? T('installed') : T('missing')}</span>
+        <input data-model="${p.id}" value="${escapeHtml(cfg.provider_models[p.id] || '')}" placeholder="${T('default model')}" class="ml-auto border border-slate-300 rounded-lg text-xs font-mono px-2 py-1">
+        <button data-refresh="${p.id}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-2 py-1 rounded-lg" title="${p.id === 'claude' ? T('Costs about 700 tokens') : T('Free')}">${T('Measure')}</button>
+      </div>
+      ${p.available ? '' : `<p class="text-xs text-slate-500 mt-2">${T('Install:')} <code>${escapeHtml(p.install)}</code></p>`}
+      ${pruh(T('Session limit') + ' ' + okno, u.session, lim.stop_pct)}
+      ${pruh(T('of which the bridge'), u.session && { pct: u.bridge_pct }, lim.share_pct)}
+      ${pruh(T('Weekly limit'), u.weekly, lim.weekly_stop_pct)}
+      ${p.blocked ? `<p class="text-xs text-rose-600 mt-2">${T('Stopped:')} ${escapeHtml(p.blocked)}</p>` : ''}
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-refresh]').forEach(b => b.addEventListener('click', async () => {
+    b.textContent = T('Measuring…');
+    b.disabled = true;
+    await postJson('/ui/api/refresh-usage', { provider: b.dataset.refresh });
+    b.blur();
+    fetchState();
+  }));
+}
+
+function render() {
+  $('#version').textContent = state.version || '?';
+  $('#token-field').textContent = state.config?.token || '';
+  nastavPole('wd', '#workdirs', (state.config?.allowed_workdirs || []).join('\n'));
+  nastavPole('ca', '#ca-url', state.config?.ca_url || '');
+  nastavPole('ca', '#ca-tool-token', state.config?.ca_tool_token || '');
+  nastavPole('prov', '#codex-sandbox', state.config.codex_sandbox);
+  nastavPole('prov', '#gemini-mode', state.config.gemini_mode);
+  const lim = state.config.limits;
+  nastavPole('lim', '#lim-enabled', lim.enabled);
+  nastavPole('lim', '#lim-share', lim.share_pct);
+  nastavPole('lim', '#lim-stop', lim.stop_pct);
+  nastavPole('lim', '#lim-weekly', lim.weekly_stop_pct);
+  nastavPole('lim', '#lim-unknown', lim.block_when_unknown);
+  renderProviders();
+
+  // Status badge
+  const hasApproval = (state.approvals || []).length > 0;
+  const pending = state.pending || [];
+  if (pending.length > 0) {
+    $('#status-badge').textContent = T('waiting for approval ({n})', { n: pending.length });
+    $('#status-badge').className = 'text-xs font-medium px-3 py-1 rounded-full bg-rose-100 text-rose-700 pulse-ring';
+  } else if (hasApproval) {
+    $('#status-badge').textContent = T('approved · {t}', { t: fmtRemaining(state.approvals[0].remainingSec) });
+    $('#status-badge').className = 'text-xs font-medium px-3 py-1 rounded-full bg-emerald-100 text-emerald-700';
+  } else {
+    $('#status-badge').textContent = T('ready');
+    $('#status-badge').className = 'text-xs font-medium px-3 py-1 rounded-full bg-slate-200 text-slate-700';
+  }
+
+  // Pending list
+  const ps = $('#pending-section');
+  const pl = $('#pending-list');
+  if (pending.length > 0) {
+    ps.classList.remove('hidden');
+    pl.innerHTML = pending.map(p => `
+      <div class="border border-rose-200 rounded-xl p-3 bg-rose-50/50">
+        <div class="text-xs text-slate-500 mb-1">
+          <span class="font-mono">${p.fromIp || '?'}</span> · ${p.source || ''} · workdir: <code>${escapeHtml(p.workdir || '(default)')}</code>
+        </div>
+        <div class="text-sm text-slate-800 mb-3">"${escapeHtml((p.summary || '').slice(0, 200))}"</div>
+        <div class="flex gap-2">
+          <button data-approve="${p.id}" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium px-3 py-1.5 rounded-lg">${T('Approve (for {t})', { t: '<span class="ttl-label">8h</span>' })}</button>
+          <button data-deny="${p.id}" class="bg-rose-100 hover:bg-rose-200 text-rose-700 text-xs font-medium px-3 py-1.5 rounded-lg">${T('Deny')}</button>
+        </div>
+      </div>
+    `).join('');
+    document.querySelectorAll('[data-approve]').forEach(b => b.addEventListener('click', () => doApprove(b.dataset.approve)));
+    document.querySelectorAll('[data-deny]').forEach(b => b.addEventListener('click', () => doDeny(b.dataset.deny)));
+    document.querySelectorAll('.ttl-label').forEach(el => {
+      const sel = document.querySelector('#ttl-select');
+      el.textContent = sel.options[sel.selectedIndex].text;
+    });
+  } else {
+    ps.classList.add('hidden');
+  }
+
+  // Approval status
+  const as = $('#approval-status');
+  if (hasApproval) {
+    const a = state.approvals[0];
+    as.innerHTML = `
+      <div class="flex items-center gap-2">
+        <span class="inline-block w-2 h-2 bg-emerald-500 rounded-full"></span>
+        <span class="font-medium text-emerald-700">${T('Active')}</span>
+        <span class="text-slate-500">${T('· {t} left (source: {s})', { t: fmtRemaining(a.remainingSec), s: a.source })}</span>
+      </div>`;
+  } else {
+    as.innerHTML = '<span class="text-slate-500">' + T('No active approval. A prompt appears when an app sends a request.') + '</span>';
+  }
+
+}
+
+// ── Zalozky ──
+function ukazZalozku() {
+  const chci = location.hash.slice(1);
+  const id = document.querySelector(`[data-panel="${CSS.escape(chci)}"]`) ? chci : 'prehled';
+  document.querySelectorAll('[data-panel]').forEach(el => el.classList.toggle('hidden', el.dataset.panel !== id));
+  document.querySelectorAll('[data-tab]').forEach(el => el.setAttribute('aria-selected', String(el.dataset.tab === id)));
+  if (id === 'log') fetchLog();
+}
+
+// ── Log pristupu ──
+const UDALOSTI = {
+  request: 'request', ping: 'connection test', auth_failed: 'invalid token', rejected: 'rejected input',
+  approval_required: 'approval request', approval_granted: 'approved', approval_denied: 'denied',
+  approval_timeout: 'nobody approved', approval_revoked: 'approval revoked',
+};
+const VYSLEDKY = {
+  ok: ['ok', 'bg-emerald-100 text-emerald-700'], blocked: ['blocked', 'bg-amber-100 text-amber-800'],
+  error: ['error', 'bg-rose-100 text-rose-700'], waiting: ['waiting', 'bg-slate-200 text-slate-700'],
+};
+const otevrene = new Set();
+let strana = 1;
+let logPozadavek = 0;
+
+function filtry() {
+  const f = Object.fromEntries(new FormData($('#filters')));
+  // Datum je v mistnim case, server pracuje s milisekundami.
+  if (f.from) f.from = new Date(f.from + 'T00:00:00').getTime();
+  if (f.to) f.to = new Date(f.to + 'T23:59:59.999').getTime();
+  return Object.fromEntries(Object.entries(f).filter(([, v]) => v !== ''));
+}
+
+async function fetchLog() {
+  const poradi = ++logPozadavek;
+  const data = await (await fetch('/ui/api/events?' + new URLSearchParams({ ...filtry(), page: strana }))).json();
+  // Starsi odpoved nesmi prepsat novejsi filtr.
+  if (poradi !== logPozadavek) return;
+  strana = data.page;
+  $('#log-count').textContent = T('Records found: {n}', { n: data.total });
+  $('#log-page').textContent = T('page {p} of {t}', { p: data.page, t: data.pages });
+  $('#btn-prev').disabled = data.page <= 1;
+  $('#btn-next').disabled = data.page >= data.pages;
+  $('#log').innerHTML = data.rows.map(radek).join('') || '<tr><td colspan="5" class="py-4 text-slate-500">' + T('Nothing matches.') + '</td></tr>';
+}
+
+function radek(e) {
+  const [text, barva] = VYSLEDKY[e.result];
+  const popis = e.summary || e.detail?.error || e.detail?.summary || e.detail?.path || e.error || '';
+  const podrobnosti = [
+    ['Provider', e.provider], ['Model', e.model], ['Folder', e.workdir || e.detail?.workdir],
+    ['Tokens', e.tokens], ['Duration', e.duration_ms != null ? (e.duration_ms / 1000).toFixed(1) + ' s' : null],
+    ['Error', e.error || e.detail?.error], ['Path', e.detail?.path], ['HTTP status', e.detail?.status],
+    ['Valid for', e.detail?.ttl ? fmtRemaining(e.detail.ttl) : null], ['Approval source', e.detail?.source],
+    ['Client', e.user_agent], ['Prompt', e.summary || e.detail?.summary], ['Response', e.response],
+  ].filter(([, v]) => v != null && v !== '');
+  return `<tr data-key="${e.key}" class="border-b border-slate-100 cursor-pointer hover:bg-slate-50 align-top">
+      <td class="py-1.5 pr-3 whitespace-nowrap">${new Date(e.at).toLocaleString(locale())}</td>
+      <td class="py-1.5 pr-3 whitespace-nowrap">${UDALOSTI[e.kind] ? T(UDALOSTI[e.kind]) : escapeHtml(e.kind)}</td>
+      <td class="py-1.5 pr-3"><span class="px-2 py-0.5 rounded-full whitespace-nowrap ${barva}">${T(text)}</span></td>
+      <td class="py-1.5 pr-3 font-mono">${escapeHtml(e.ip || '')}</td>
+      <td class="py-1.5 break-all">${e.provider ? '<span class="text-slate-400">' + escapeHtml(e.provider) + '</span> ' : ''}${escapeHtml(String(popis).slice(0, 90))}</td>
+    </tr>
+    <tr class="${otevrene.has(e.key) ? '' : 'hidden'} bg-slate-50"><td colspan="5" class="p-3">
+      ${podrobnosti.map(([k, v]) => `<div class="flex gap-2"><span class="w-32 shrink-0 text-slate-500">${T(k)}</span><span class="break-all whitespace-pre-wrap">${escapeHtml(v)}</span></div>`).join('') || '<span class="text-slate-500">' + T('No further details.') + '</span>'}
+    </td></tr>`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  return r.json();
+}
+
+async function doApprove(id) {
+  const ttl = parseInt($('#ttl-select').value, 10);
+  await postJson('/ui/api/approve', { id, ttl_sec: ttl });
+  fetchState();
+}
+async function doDeny(id) {
+  await postJson('/ui/api/deny', { id });
+  fetchState();
+}
+
+$('#btn-preauth').addEventListener('click', async () => {
+  const ttl = parseInt($('#ttl-select').value, 10);
+  await postJson('/ui/api/approve', { ttl_sec: ttl });
+  fetchState();
+});
+$('#btn-revoke').addEventListener('click', async () => {
+  if (!confirm(T('Revoke the current approval?'))) return;
+  await postJson('/ui/api/revoke', {});
+  fetchState();
+});
+$('#btn-regen').addEventListener('click', async () => {
+  if (!confirm(T('Generate a new token? The current one stops working and you have to paste the new one into your app.'))) return;
+  await postJson('/ui/api/regen-token', {});
+  fetchState();
+});
+$('#btn-copy').addEventListener('click', () => {
+  navigator.clipboard.writeText(state.config?.token || '');
+  $('#btn-copy').textContent = T('Copied');
+  setTimeout(() => $('#btn-copy').textContent = T('Copy'), 1200);
+});
+$('#btn-save-wd').addEventListener('click', () => uloz('wd', $('#btn-save-wd'), {
+  allowed_workdirs: $('#workdirs').value.split('\n').map(s => s.trim()).filter(Boolean),
+}));
+$('#btn-save-ca').addEventListener('click', () => uloz('ca', $('#btn-save-ca'), {
+  ca_url: $('#ca-url').value.trim(), ca_tool_token: $('#ca-tool-token').value.trim(),
+}));
+$('#btn-save-prov').addEventListener('click', () => {
+  const vybrani = [...document.querySelectorAll('[data-enabled]:checked')].map(e => e.dataset.enabled);
+  if (!vybrani.length) return alert(T('At least one provider must stay enabled.'));
+  uloz('prov', $('#btn-save-prov'), {
+    enabled_providers: vybrani,
+    default_provider: document.querySelector('[name=default-provider]:checked')?.value,
+    provider_models: Object.fromEntries([...document.querySelectorAll('[data-model]')].map(e => [e.dataset.model, e.value.trim()])),
+    codex_sandbox: $('#codex-sandbox').value,
+    gemini_mode: $('#gemini-mode').value,
+  });
+});
+$('#btn-save-lim').addEventListener('click', () => uloz('lim', $('#btn-save-lim'), {
+  limits: {
+    enabled: $('#lim-enabled').checked,
+    share_pct: $('#lim-share').value,
+    stop_pct: $('#lim-stop').value,
+    weekly_stop_pct: $('#lim-weekly').value,
+    block_when_unknown: $('#lim-unknown').checked,
+  },
+}));
+
+// Ctrl+Enter v textarea = ulozit, at se nemusi mirit na tlacitko.
+$('#workdirs').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); $('#btn-save-wd').click(); }
+});
+
+document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => { location.hash = b.dataset.tab; }));
+window.addEventListener('hashchange', ukazZalozku);
+$('#log').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-key]');
+  // Oznacovani textu nesmi radek zavirat.
+  if (!tr || String(window.getSelection())) return;
+  const key = tr.dataset.key;
+  otevrene.has(key) ? otevrene.delete(key) : otevrene.add(key);
+  tr.nextElementSibling.classList.toggle('hidden');
+});
+$('#filters').addEventListener('input', () => { strana = 1; fetchLog(); });
+$('#filters').addEventListener('submit', (e) => e.preventDefault());
+$('#btn-clear').addEventListener('click', () => { $('#filters').reset(); strana = 1; fetchLog(); });
+$('#btn-prev').addEventListener('click', () => { strana--; fetchLog(); });
+$('#btn-next').addEventListener('click', () => { strana++; fetchLog(); });
+// Nove zaznamy doplnujeme jen na prvni strane, jinak by vypis uzivateli ujizdel.
+setInterval(() => {
+  if (location.hash === '#log' && strana === 1 && !String(window.getSelection())) fetchLog();
+}, 5000);
+$('#lang').addEventListener('change', async () => {
+  if (rozepsano.size && !confirm(T('Unsaved changes will be lost. Switch the language anyway?'))) {
+    $('#lang').value = LANG;
+    return;
+  }
+  await postJson('/ui/api/save-config', { language: $('#lang').value });
+  location.reload();
+});
+
+for (const [skupina, pole] of Object.entries(SKUPINY)) {
+  for (const sel of pole) $(sel).addEventListener('input', () => oznac(skupina, true));
+}
+
+// Jazyk musi byt znamy driv, nez se cokoli vykresli.
+(async () => {
+  try {
+    LANG = (await (await fetch('/ui/api/state')).json()).config.language;
+  } catch { /* zustane anglictina */ }
+  prelozStranku();
+  document.body.style.visibility = '';
+  ukazZalozku();
+  fetchState();
+  setInterval(fetchState, 2000);
+})();
+</script>
+</body>
+</html>

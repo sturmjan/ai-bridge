@@ -1,0 +1,541 @@
+/**
+ * AI Bridge daemon — Express HTTP(S) server, ktery vystavuje:
+ *
+ *   POST /api/chat   — main endpoint pro CA. Bearer token + approval check.
+ *   GET  /api/ping   — healthcheck (CA "Otestovat" tlacitko).
+ *
+ *   GUI (lokalne na PC, neautorizovany endpoint):
+ *   GET  /ui          — webove rozhrani pro spravu (token, approvals, log).
+ *   GET  /ui/api/state — JSON stav pro polling z UI.
+ *   POST /ui/api/approve  — schvalit pending request / token na X sekund.
+ *   POST /ui/api/deny     — zamitnout pending request.
+ *   POST /ui/api/revoke   — zrusit aktivni schvaleni.
+ *   POST /ui/api/regen-token — vygenerovat novy Bearer token.
+ *   POST /ui/api/save-config — ulozit URL/whitelist/TLS settings.
+ *
+ * Bezpecnost: GUI endpointy jsou bind na 127.0.0.1 only. CA endpointy bezi
+ * na 0.0.0.0 (pristup zvenku). Toto je rozdelene do dvou listeneru.
+ *
+ * Modul je pouzitelny dvema zpusoby:
+ *  - CLI: `node src/server.js` (auto-start oboucich serveru)
+ *  - Electron: `import { startServer, stopServer } from './server.js'`
+ *    a rizeni z main procesu (start/stop pres tray menu).
+ */
+import crypto from 'node:crypto';
+import express from 'express';
+import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import path from 'node:path';
+import url from 'node:url';
+import {
+  loadConfig, saveConfig, regenerateToken, ROOT,
+} from './config.js';
+import { tr, setLanguage, language, LANGUAGES } from './i18n.js';
+import {
+  isApproved, getApproval, approve, revoke,
+  addPending, listPending, denyPending, listApprovals, logRequest, getLog,
+  tokenHash, onPendingChange,
+} from './state.js';
+import {
+  PROVIDERS, PROVIDER_IDS, RESTRICTED_TOOL_WHITELIST, CODEX_SANDBOXES, GEMINI_MODES,
+} from './providers/index.js';
+import { killAll } from './cli.js';
+import { logAccess, queryEvents } from './events.js';
+import { guarded, refresh, snapshot, violation, normalizeLimits, UsageLimitError } from './usage.js';
+
+const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
+export const VERSION = '1.0.0';
+
+let extServer = null;
+let guiServer = null;
+let _config = null;
+let _events = null; // EventEmitter pro Electron (bridge:pending, bridge:approved, bridge:request)
+
+export function getConfig() { return _config; }
+export function getEvents() { return _events; }
+
+export async function startServer({ events = null } = {}) {
+  if (extServer || guiServer) {
+    return { alreadyRunning: true };
+  }
+  _config = loadConfig();
+  _events = events;
+  setLanguage(_config.language);
+
+  // Pokud je predan EventEmitter, propojime ho na state notifikace.
+  if (_events) {
+    onPendingChange((kind, payload) => _events.emit('bridge:' + kind, payload));
+  }
+
+  // ── App: external (CA) ────────────────────────────────────────────────
+  const ext = express();
+  // Log pristupu: odmitnute pokusy a pingy (pozadavky na chat zapisuje audit).
+  // Pred express.json, aby se zachytilo i nevalidni telo. Token se nikdy neloguje.
+  ext.use((req, res, next) => {
+    let error = null;
+    const json = res.json.bind(res);
+    res.json = (body) => { error = body?.error || null; return json(body); };
+    res.on('finish', () => {
+      const code = res.statusCode;
+      const kind = code === 401 ? 'auth_failed'
+        : [400, 403, 404, 413].includes(code) ? 'rejected'
+        : code === 200 && req.path === '/api/ping' ? 'ping' : null;
+      if (!kind) return;
+      try {
+        logAccess(kind, {
+          ip: req.ip,
+          userAgent: req.headers['user-agent'],
+          detail: { path: String(req.path).slice(0, 200), status: code, error },
+        });
+      } catch (e) {
+        console.warn('[log] failed to write access log:', e.message);
+      }
+    });
+    next();
+  });
+  ext.use(express.json({ limit: '4mb' }));
+
+  function authMiddleware(req, res, next) {
+    const auth = req.headers['authorization'] || '';
+    const m = auth.match(/^Bearer\s+(.+)$/i);
+    const token = m ? m[1].trim() : '';
+    const a = Buffer.from(token);
+    const b = Buffer.from(_config.token);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(401).json({ error: tr('Invalid token.', 'Neplatný token.') });
+    }
+    req.bearerToken = token;
+    next();
+  }
+
+  ext.get('/api/ping', authMiddleware, (req, res) => {
+    res.json({
+      ok: true,
+      version: VERSION,
+      approval_status: isApproved(req.bearerToken) ? 'approved' : 'unapproved',
+      approval: getApproval(req.bearerToken),
+      allowed_workdirs: _config.allowed_workdirs,
+      // Klient podle toho pozna, ze muze poslat `tools` a bezet bez
+      // bypassPermissions. Stara verze pole nema => klient odmitne bezet.
+      features: ['restricted_tools', 'providers', 'usage_limits'],
+      restricted_tools: RESTRICTED_TOOL_WHITELIST,
+      default_provider: _config.default_provider,
+      providers: _config.enabled_providers.filter(id => PROVIDERS[id]).map(id => ({
+        id,
+        available: !!PROVIDERS[id].resolve(),
+        features: PROVIDERS[id].features,
+        usage: snapshot(id),
+      })),
+    });
+  });
+
+  function inWhitelist(workdir) {
+    if (!_config.allowed_workdirs || _config.allowed_workdirs.length === 0) return true;
+    if (!workdir) return false;
+    // Symlinky rozbalime, aby odkaz uvnitr povolene slozky nevedl ven.
+    // Na Linuxu zalezi na velikosti pismen.
+    const canon = (p) => {
+      let r = path.resolve(p);
+      try { r = fs.realpathSync(r); } catch { /* neexistuje */ }
+      return process.platform === 'win32' ? r.toLowerCase() : r;
+    };
+    const norm = canon(workdir);
+    return _config.allowed_workdirs.some(allowed => {
+      const a = canon(allowed);
+      return norm === a || norm.startsWith(a.endsWith(path.sep) ? a : a + path.sep);
+    });
+  }
+
+  ext.post('/api/chat', authMiddleware, async (req, res) => {
+    const body = req.body || {};
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    // Bez `workdir` by CLI bezelo v adresari bridge a whitelist by se obesel.
+    const allowed  = _config.allowed_workdirs || [];
+    const workdir  = String(body.workdir || '').trim()
+      || allowed.find(d => fs.existsSync(d)) || allowed[0] || '';
+    const maxTurns = Math.max(1, Math.min(50, Number(body.max_turns) || 8));
+    const ttl      = Math.max(60, Math.min(7 * 24 * 3600, Number(body.auth_ttl) || 28800));
+    const sessionId = body.session_id ? String(body.session_id) : null;
+    // Jde do argumentu CLI, takze zadne mezery, uvozovky ani pomlcka na zacatku.
+    if (sessionId && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(sessionId)) {
+      return res.status(400).json({ error: tr('session_id has an invalid format.', 'session_id má neplatný formát.') });
+    }
+    const providerId = body.provider ? String(body.provider) : _config.default_provider;
+    if (!PROVIDER_IDS.includes(providerId)) {
+      return res.status(400).json({ error: tr('provider must be one of: ', 'provider smí být jen: ') + PROVIDER_IDS.join(', ') + '.' });
+    }
+    if (!_config.enabled_providers.includes(providerId)) {
+      return res.status(403).json({ error: tr(`Provider ${providerId} is not enabled in the bridge.`, `Poskytovatel ${providerId} není v bridge povolený.`) });
+    }
+    const provider = PROVIDERS[providerId];
+    const userId    = parseInt(body.user_id, 10) || 0;
+    const modelRaw  = String(body.model || '').trim();
+    // Jak predat system prompt: `prefix` (vychozi, vlozi se do zpravy) nebo `replace`
+    // (--system-prompt-file, nahradi vychozi system prompt Claude Code; pro chatboty).
+    const systemMode = body.system_mode === undefined ? 'prefix' : String(body.system_mode);
+    if (!['prefix', 'replace'].includes(systemMode)) {
+      return res.status(400).json({ error: tr('system_mode must be prefix or replace.', 'system_mode smí být jen prefix nebo replace.') });
+    }
+    // Omezeny rezim: klient vyjmenuje nastroje (jen cteci z whitelistu) a Claude
+    // pobezi bez bypassPermissions, bez MCP a se soubory jen v `workdir`.
+    // Bez pole `tools` zustava puvodni chovani (CA).
+    let restrictedTools = null;
+    if (body.tools !== undefined) {
+      if (!Array.isArray(body.tools) || body.tools.length === 0
+          || !body.tools.every(t => typeof t === 'string' && RESTRICTED_TOOL_WHITELIST.includes(t))) {
+        return res.status(400).json({ error: tr('tools may only contain: ', 'tools smí obsahovat jen: ') + RESTRICTED_TOOL_WHITELIST.join(', ') + '.' });
+      }
+      if (!String(body.workdir || '').trim()) {
+        return res.status(400).json({ error: tr('Restricted mode (tools) requires workdir.', 'Omezený režim (tools) vyžaduje workdir.') });
+      }
+      if (sessionId) {
+        return res.status(400).json({ error: tr('Restricted mode (tools) does not support session_id.', 'Omezený režim (tools) nepodporuje session_id.') });
+      }
+      restrictedTools = [...new Set(body.tools)];
+    }
+
+    // Co poskytovatel neumi, odmitneme: tiche ignorovani by klienta oklamalo
+    // (napr. `tools` = omezeny rezim by bezel bez omezeni).
+    if (restrictedTools && !provider.features.includes('restricted_tools')) {
+      return res.status(400).json({ error: tr(`Provider ${providerId} does not support restricted mode (tools).`, `Poskytovatel ${providerId} neumí omezený režim (tools).`) });
+    }
+    if (systemMode === 'replace' && !provider.features.includes('system_replace')) {
+      return res.status(400).json({ error: tr(`Provider ${providerId} does not support system_mode=replace.`, `Poskytovatel ${providerId} neumí system_mode=replace.`) });
+    }
+
+    if (workdir && !inWhitelist(workdir)) {
+      return res.status(403).json({ error: tr('Working directory is outside the bridge whitelist.', 'Working directory je mimo whitelist na bridge.') });
+    }
+    // Whitelist znaku — jde primo do argv `--model <hodnota>` predaneho CLI,
+    // takze musime vyloucit napr. hodnotu zacinajici pomlckou (jiny flag).
+    if (modelRaw && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(modelRaw)) {
+      return res.status(400).json({ error: tr('model has an invalid format.', 'model má neplatný formát.') });
+    }
+    const model = modelRaw || _config.provider_models?.[providerId] || null;
+    if (messages.length === 0) {
+      return res.status(400).json({ error: tr('messages is empty.', 'messages je prázdné.') });
+    }
+
+    if (!isApproved(req.bearerToken)) {
+      const summary = String(messages[messages.length - 1]?.content || '').slice(0, 200);
+      const verdictPromise = addPending({
+        token: req.bearerToken,
+        fromIp: req.ip,
+        source: 'CA chat',
+        summary,
+        workdir,
+        ttl,
+      });
+      const timeout = new Promise(resolve => setTimeout(() => resolve('timeout'), 300_000));
+      const verdict = await Promise.race([verdictPromise, timeout]);
+      if (verdict === 'timeout') {
+        logAccess('approval_timeout', { ip: req.ip, userAgent: req.headers['user-agent'], detail: { summary, workdir } });
+      }
+      if (verdict !== 'approved') {
+        const reasons = {
+          denied:  tr('The user denied the connection in the local panel.', 'Uživatel zamítl připojení v lokálním panelu.'),
+          revoked: tr('The approval was revoked while waiting.', 'Schválení bylo zrušeno během čekání.'),
+          timeout: tr('The user did not approve the connection within 5 minutes.', 'Uživatel neschválil připojení do 5 minut.'),
+        };
+        return res.status(202).json({
+          error: reasons[verdict] || tr('Connection not approved.', 'Připojení neschváleno.'),
+          pending_approval: true,
+        });
+      }
+    }
+
+    const t0 = Date.now();
+    try {
+      const result = await guarded(provider, normalizeLimits(_config.limits), ({ onUsage, signal }) => provider.run({
+        messages,
+        workdir: workdir || undefined,
+        maxTurns,
+        sessionId,
+        model,
+        ca: { caUrl: _config.ca_url || null, caToolToken: _config.ca_tool_token || null, userId },
+        restrictedTools,
+        systemMode,
+        sandbox: providerId === 'codex' ? _config.codex_sandbox : _config.gemini_mode,
+        onUsage,
+        signal,
+      }));
+      result.tokens = result.usage.total || null;
+      const lastMsg = messages[messages.length - 1]?.content || '';
+      logRequest({
+        provider: providerId,
+        token: req.bearerToken,
+        tokenHash: tokenHash(req.bearerToken),
+        fromIp: req.ip,
+        fromIpRaw: req.socket?.remoteAddress || null,
+        userAgent: req.headers['user-agent'],
+        caUserId: userId || null,
+        sessionId: result.session_id || sessionId || null,
+        summary: String(lastMsg).slice(0, 200),
+        prompt: String(lastMsg),
+        response: result.content,
+        workdir,
+        model: result.model,
+        maxTurns,
+        usage: result.usage,
+        tokens: result.tokens,
+        cost_usd: result.cost_usd,
+        duration_ms: result.duration_ms || (Date.now() - t0),
+        toolCalls: result.tool_calls,
+        tool_count: result.tool_calls.length,
+        startedAt: t0,
+        status: 'ok',
+      });
+      if (_events) _events.emit('bridge:request', { status: 'ok' });
+      res.json({
+        success: true,
+        provider: providerId,
+        content: result.content,
+        tool_calls: result.tool_calls,
+        session_id: result.session_id,
+        // Skutecne pouzity model a rozpad tokenu po slozkach — integrujici
+        // aplikace si z toho spocita realnou cenu (kazda slozka ma jinou sazbu)
+        // a pozna, kolik usetrila cache. Pole `tokens` zustava jako soucet.
+        model: result.model,
+        usage: result.usage,
+        tokens: result.tokens,
+        cost_usd: result.cost_usd,
+        permission_mode: result.permission_mode,
+        permission_denials: result.permission_denials,
+      });
+    } catch (e) {
+      const lastMsgErr = messages[messages.length - 1]?.content || '';
+      const limited = e instanceof UsageLimitError;
+      logRequest({
+        provider: providerId,
+        token: req.bearerToken,
+        tokenHash: tokenHash(req.bearerToken),
+        fromIp: req.ip,
+        fromIpRaw: req.socket?.remoteAddress || null,
+        userAgent: req.headers['user-agent'],
+        caUserId: userId || null,
+        summary: String(lastMsgErr).slice(0, 200),
+        prompt: String(lastMsgErr),
+        workdir,
+        maxTurns,
+        startedAt: t0,
+        duration_ms: Date.now() - t0,
+        status: limited ? 'usage_limit' : 'error',
+        error: e.message,
+      });
+      if (_events) _events.emit('bridge:request', { status: 'error', error: e.message });
+      if (limited) {
+        return res.status(429).json({ error: e.message, usage_limit: true, provider: providerId, resets_at: e.resetsAt });
+      }
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ── App: internal (lokalni GUI, jen 127.0.0.1) ────────────────────────
+  const gui = express();
+  // Panel nema heslo, chrani ho jen loopback. Cizi web v prohlizeci by ho jinak
+  // mohl ovladat (formular = CSRF, DNS rebinding = cteni tokenu).
+  gui.use((req, res, next) => {
+    const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/i;
+    const origin = req.headers.origin;
+    const badOrigin = origin && !local.test(origin.replace(/^https?:\/\//i, ''));
+    const badType = req.method === 'POST' && !req.is('application/json');
+    if (!local.test(req.headers.host || '') || badOrigin || badType) {
+      return res.status(403).json({ error: tr('The panel is only available locally.', 'Panel je dostupný jen lokálně.') });
+    }
+    next();
+  });
+  gui.use(express.json());
+  gui.use(express.static(path.join(ROOT, 'public')));
+
+  gui.get('/ui', (_req, res) => {
+    res.sendFile(path.join(ROOT, 'public', 'index.html'));
+  });
+
+  gui.get('/ui/api/state', (_req, res) => {
+    res.json({
+      version: VERSION,
+      config: {
+        port: _config.port,
+        host: _config.host,
+        tls_enabled: _config.tls.enabled,
+        token: _config.token,
+        allowed_workdirs: _config.allowed_workdirs,
+        ca_url: _config.ca_url || '',
+        ca_tool_token: _config.ca_tool_token || '',
+        default_provider: _config.default_provider,
+        enabled_providers: _config.enabled_providers,
+        provider_models: _config.provider_models || {},
+        codex_sandbox: _config.codex_sandbox,
+        gemini_mode: _config.gemini_mode,
+        limits: normalizeLimits(_config.limits),
+        language: language(),
+      },
+      providers: PROVIDER_IDS.map(id => ({
+        id,
+        label: PROVIDERS[id].label,
+        install: PROVIDERS[id].install,
+        available: !!PROVIDERS[id].resolve(),
+        usage: snapshot(id),
+        blocked: violation(id, normalizeLimits(_config.limits))?.message || null,
+      })),
+      pending: listPending(),
+      approvals: listApprovals(),
+      log: getLog().slice(0, 30),
+    });
+  });
+
+  gui.get('/ui/api/events', (req, res) => {
+    res.json(queryEvents(req.query));
+  });
+
+  gui.post('/ui/api/approve', (req, res) => {
+    const { id, ttl_sec } = req.body || {};
+    const ttlNum = Math.max(60, Math.min(7 * 24 * 3600, Number(ttl_sec) || 28800));
+    if (id) {
+      const p = listPending().find(x => x.id === id);
+      if (!p) return res.status(404).json({ error: tr('No such pending request.', 'Čekající žádost neexistuje.') });
+      approve(_config.token, ttlNum, 'manual');
+      return res.json({ ok: true });
+    }
+    approve(_config.token, ttlNum, 'manual-preauth');
+    res.json({ ok: true });
+  });
+
+  gui.post('/ui/api/deny', (req, res) => {
+    const { id } = req.body || {};
+    if (!id) return res.status(400).json({ error: tr('id is missing.', 'Chybí id.') });
+    const ok = denyPending(id);
+    res.json({ ok });
+  });
+
+  gui.post('/ui/api/revoke', (_req, res) => {
+    revoke(_config.token);
+    res.json({ ok: true });
+  });
+
+  gui.post('/ui/api/regen-token', (_req, res) => {
+    const newTok = regenerateToken();
+    _config.token = newTok;
+    revoke(newTok);
+    res.json({ ok: true, token: newTok });
+  });
+
+  gui.post('/ui/api/refresh-usage', async (req, res) => {
+    const provider = PROVIDERS[req.body?.provider];
+    if (!provider) return res.status(400).json({ error: tr('Unknown provider.', 'Neznámý poskytovatel.') });
+    await refresh(provider, { maxAgeMs: 0 });
+    res.json({ ok: true, usage: snapshot(provider.id) });
+  });
+
+  gui.post('/ui/api/save-config', (req, res) => {
+    const body = req.body || {};
+    if (Array.isArray(body.allowed_workdirs)) {
+      _config.allowed_workdirs = body.allowed_workdirs.filter(x => typeof x === 'string' && x.trim() !== '');
+    }
+    if (typeof body.port === 'number' && body.port > 0 && body.port < 65536) {
+      _config.port = body.port;
+    }
+    if (body.tls && typeof body.tls === 'object') {
+      _config.tls.enabled = !!body.tls.enabled;
+      if (typeof body.tls.cert === 'string') _config.tls.cert = body.tls.cert;
+      if (typeof body.tls.key === 'string')  _config.tls.key  = body.tls.key;
+    }
+    // CA endpoint pro MCP tools - propojeni Claude Code s CA AiTools.
+    if (typeof body.ca_url === 'string') {
+      _config.ca_url = body.ca_url.trim().replace(/\/+$/, '');
+    }
+    if (typeof body.ca_tool_token === 'string') {
+      _config.ca_tool_token = body.ca_tool_token.trim();
+    }
+    if (Array.isArray(body.enabled_providers)) {
+      const list = body.enabled_providers.filter(id => PROVIDER_IDS.includes(id));
+      if (list.length) _config.enabled_providers = list;
+    }
+    if (PROVIDER_IDS.includes(body.default_provider)) _config.default_provider = body.default_provider;
+    // Vychozi poskytovatel musi byt vzdy mezi povolenymi.
+    if (!_config.enabled_providers.includes(_config.default_provider)) {
+      _config.default_provider = _config.enabled_providers[0];
+    }
+    if (body.provider_models && typeof body.provider_models === 'object') {
+      _config.provider_models = Object.fromEntries(PROVIDER_IDS
+        .map(id => [id, String(body.provider_models[id] || '').trim()])
+        .filter(([, m]) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(m)));
+    }
+    if (CODEX_SANDBOXES.includes(body.codex_sandbox)) _config.codex_sandbox = body.codex_sandbox;
+    if (GEMINI_MODES.includes(body.gemini_mode)) _config.gemini_mode = body.gemini_mode;
+    if (body.limits && typeof body.limits === 'object') _config.limits = normalizeLimits(body.limits);
+    if (LANGUAGES.includes(body.language)) {
+      _config.language = body.language;
+      setLanguage(body.language);
+      _events?.emit('bridge:language');
+    }
+    saveConfig(_config);
+    res.json({ ok: true, restart_required: false }); // CA zmeny nevyzaduji restart - aplikuji se per request
+  });
+
+  // ── Boot ────────────────────────────────────────────────────────────
+  const guiPort = (_config.port || 7777) + 1;
+
+  await new Promise((resolve, reject) => {
+    if (_config.tls.enabled && _config.tls.cert && _config.tls.key) {
+      try {
+        const opts = {
+          cert: fs.readFileSync(_config.tls.cert),
+          key:  fs.readFileSync(_config.tls.key),
+        };
+        extServer = https.createServer(opts, ext);
+      } catch (e) {
+        console.error('[bridge] TLS error, falling back to HTTP:', e.message);
+        extServer = http.createServer(ext);
+      }
+    } else {
+      extServer = http.createServer(ext);
+    }
+    extServer.once('error', reject);
+    extServer.listen(_config.port, _config.host, () => {
+      console.log(`[bridge] external on ${_config.host}:${_config.port}`);
+      resolve();
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    guiServer = http.createServer(gui);
+    guiServer.once('error', reject);
+    guiServer.listen(guiPort, '127.0.0.1', () => {
+      console.log(`[bridge] GUI on http://127.0.0.1:${guiPort}/ui`);
+      resolve();
+    });
+  });
+
+  return {
+    extPort: _config.port,
+    guiPort,
+    token: _config.token,
+    tlsEnabled: _config.tls.enabled,
+  };
+}
+
+export async function stopServer() {
+  killAll();
+  const closeOne = (s) => new Promise(r => s ? s.close(() => r()) : r());
+  await Promise.all([closeOne(extServer), closeOne(guiServer)]);
+  extServer = null;
+  guiServer = null;
+}
+
+export function isRunning() {
+  return !!(extServer && guiServer);
+}
+
+// CLI mode — pokud spousteni napriko `node src/server.js`.
+const isMainEntry = import.meta.url === url.pathToFileURL(process.argv[1] || '').href;
+if (isMainEntry) {
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(sig, () => { killAll(); process.exit(0); });
+  }
+  startServer().catch(e => {
+    console.error('[bridge] start failed:', e.message);
+    process.exit(1);
+  });
+}

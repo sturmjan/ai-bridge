@@ -1,0 +1,37 @@
+# Zavislosti a build vystupy
+node_modules/
+dist/
+public/dist/
+PLAN.md
+
+# Konfigurace a stav — OBSAHUJI BEARER TOKEN, nikdy necommitovat.
+# Glob musi pokryt i varianty s priponou (.migrated, .pre-multiclient, .bak).
+bridge-config.json*
+bridge-state.json*
+
+# Zalohy pred zasahy — obsahuji tokeny v plaintextu
+backup/
+
+# Databaze auditu (od P1) — obsahuje plne prompty a hashe tokenu
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Klice a certifikaty
+*.pem
+*.key
+*.crt
+.env
+.env.*
+!.env.example
+
+# OS smeti
+Thumbs.db
+.DS_Store
+
+# Docasne vystupy Playwrightu (snapshoty, konzole)
+.playwright-mcp/
+
+# Lokalni data Claude Terminal
+.claude-terminal
