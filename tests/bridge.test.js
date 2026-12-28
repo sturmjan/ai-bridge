@@ -274,16 +274,18 @@ test('panel mimo loopback vyzaduje heslo', async () => {
     await assert.rejects(server.startServer(), /AIBRIDGE_PANEL_PASSWORD/);
     process.env.AIBRIDGE_PANEL_PASSWORD = 'test-panel-password';
     await server.startServer();
-    // close: po restartu serveru se nesmi pouzit stare spojeni z poolu.
-    const close = { Connection: 'close' };
-    const basic = (p) => ({ ...close, Authorization: 'Basic ' + Buffer.from('me:' + p).toString('base64') });
-    assert.equal((await gui('/ui/api/state', undefined, close)).status, 401);
-    assert.equal((await gui('/ui', undefined, close)).status, 401);
-    assert.equal((await gui('/ui/api/state', undefined, basic('wrong-panel-password'))).status, 401);
-    assert.equal((await gui('/ui/api/state', undefined, basic('test-panel-password'))).status, 200);
+    // agent: false = po restartu serveru se nesmi pouzit stare spojeni z poolu.
+    const status = (p, password) => new Promise((resolve, reject) => {
+      const headers = password ? { Authorization: 'Basic ' + Buffer.from('me:' + password).toString('base64') } : {};
+      http.get({ host: '127.0.0.1', port: PORT + 1, path: p, headers, agent: false }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+    });
+    assert.equal(await status('/ui/api/state'), 401);
+    assert.equal(await status('/ui'), 401);
+    assert.equal(await status('/ui/api/state', 'wrong-panel-password'), 401);
+    assert.equal(await status('/ui/api/state', 'test-panel-password'), 200);
     assert.ok(!('AIBRIDGE_PANEL_PASSWORD' in (await import('../src/cli.js')).childEnv()));
-    for (let i = 0; i < 19; i++) await gui('/ui/api/state', undefined, basic('wrong-panel-password'));
-    assert.equal((await gui('/ui/api/state', undefined, basic('test-panel-password'))).status, 429);
+    for (let i = 0; i < 19; i++) await status('/ui/api/state', 'wrong-panel-password');
+    assert.equal(await status('/ui/api/state', 'test-panel-password'), 429);
   } finally {
     await server.stopServer();
     delete process.env.AIBRIDGE_GUI_HOST;
