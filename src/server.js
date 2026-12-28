@@ -27,6 +27,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
+import crypto from 'node:crypto';
 import {
   loadConfig, saveConfig, regenerateToken, ROOT,
 } from './config.js';
@@ -67,6 +68,18 @@ export async function startServer({ events = null } = {}) {
   _events = events;
   setLanguage(_config.language);
 
+  // Pro kontejner: publikovany port nedosahne na loopback uvnitr, takze adresy
+  // jdou prebit z prostredi. Panel mimo loopback jen s heslem.
+  const listenHost = process.env.AIBRIDGE_HOST || _config.host;
+  // Okno Electronu se na heslo zeptat neumi, tam panel zustava na loopbacku.
+  const desktop = !!process.versions.electron;
+  const guiHost = (!desktop && process.env.AIBRIDGE_GUI_HOST) || '127.0.0.1';
+  const panelPassword = (!desktop && process.env.AIBRIDGE_PANEL_PASSWORD) || '';
+  if (!['127.0.0.1', '::1', 'localhost'].includes(guiHost) && panelPassword.length < 12) {
+    throw new Error(tr('A panel outside loopback needs AIBRIDGE_PANEL_PASSWORD with at least 12 characters.',
+      'Panel mimo loopback potřebuje AIBRIDGE_PANEL_PASSWORD o délce aspoň 12 znaků.'));
+  }
+
   // Pokud je predan EventEmitter, propojime ho na state notifikace.
   if (_events) {
     onPendingChange((kind, payload) => _events.emit('bridge:' + kind, payload));
@@ -75,7 +88,9 @@ export async function startServer({ events = null } = {}) {
   // ── App: external (CA) ────────────────────────────────────────────────
   const ext = express();
   // Skutecnou adresu klienta verime jen proxy na tomto pocitaci (cloudflared, Tailscale).
-  ext.set('trust proxy', 'loopback');
+  // V kontejneru prijde proxy z hostitele z adresy Docker brany.
+  const inContainer = process.env.AIBRIDGE_CONTAINER === '1';
+  ext.set('trust proxy', inContainer ? 'loopback, uniquelocal' : 'loopback');
   // Log pristupu: odmitnute pokusy a pingy (pozadavky na chat zapisuje audit).
   // Pred express.json, aby se zachytilo i nevalidni telo. Token se nikdy neloguje.
   ext.use((req, res, next) => {
@@ -123,8 +138,9 @@ export async function startServer({ events = null } = {}) {
       return res.status(401).json({ error: tr('Invalid token.', 'Neplatný token.') });
     }
     // Pres tunel prijde pozadavek z loopbacku s hlavickou X-Forwarded-For.
+    // V kontejneru staci samotna hlavicka, proxy na hostiteli loopback nema.
     const viaProxy = !!req.headers['x-forwarded-for']
-      && /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress || '');
+      && (inContainer || /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress || ''));
     if (viaProxy && key.mode === 'full' && !key.remote) {
       return res.status(403).json({ error: tr('This full-access key is not allowed through a tunnel. Allow it in the panel (Keys tab).', 'Tento klíč s plným přístupem nesmí přicházet tunelem. Povol to v panelu (záložka Klíče).') });
     }
@@ -409,7 +425,7 @@ export async function startServer({ events = null } = {}) {
 
   // ── App: internal (lokalni GUI, jen 127.0.0.1) ────────────────────────
   const gui = express();
-  // Panel nema heslo, chrani ho jen loopback. Cizi web v prohlizeci by ho jinak
+  // Bez AIBRIDGE_PANEL_PASSWORD chrani panel jen loopback. Cizi web v prohlizeci by ho jinak
   // mohl ovladat (formular = CSRF, DNS rebinding = cteni tokenu).
   gui.use((req, res, next) => {
     const local = /^(127\.0\.0\.1|localhost)(:\d+)?$/i;
@@ -421,6 +437,34 @@ export async function startServer({ events = null } = {}) {
     }
     next();
   });
+  if (panelPassword) {
+    const digest = (v) => crypto.createHash('sha256').update(v).digest();
+    const expected = digest(panelPassword);
+    const wrong = new Map();
+    gui.use((req, res, next) => {
+      const ip = req.socket.remoteAddress;
+      let seen = wrong.get(ip);
+      if (seen && Date.now() - seen.since > WINDOW_MS) { wrong.delete(ip); seen = null; }
+      if (seen && seen.n >= 20) {
+        return res.status(429).json({ error: tr('Too many wrong passwords. Try again later.', 'Příliš mnoho špatných hesel. Zkus to později.') });
+      }
+      const m = String(req.headers.authorization || '').match(/^Basic\s+(.+)$/i);
+      // Jmeno se ignoruje, rozhoduje heslo za prvni dvojteckou.
+      const given = m ? Buffer.from(m[1], 'base64').toString('utf8').replace(/^[^:]*:/, '') : '';
+      if (m && crypto.timingSafeEqual(digest(given), expected)) return next();
+      // Prvni dotaz prohlizece hlavicku nema, ten se nepocita.
+      if (m) {
+        wrong.set(ip, { since: seen?.since || Date.now(), n: (seen?.n || 0) + 1 });
+        try {
+          logAccess('auth_failed', { ip, userAgent: req.headers['user-agent'], detail: { path: 'panel', status: 401 } });
+        } catch (e) {
+          console.warn('[log] failed to write access log:', e.message);
+        }
+      }
+      res.set('WWW-Authenticate', 'Basic realm="AI Bridge", charset="UTF-8"');
+      return res.status(401).json({ error: tr('Wrong panel password.', 'Špatné heslo k panelu.') });
+    });
+  }
   gui.use(express.json());
   gui.use(express.static(path.join(ROOT, 'public')));
 
@@ -433,7 +477,7 @@ export async function startServer({ events = null } = {}) {
       version: VERSION,
       config: {
         port: _config.port,
-        host: _config.host,
+        host: listenHost,
         tls_enabled: _config.tls.enabled,
         token: _config.token,
         allowed_workdirs: _config.allowed_workdirs,
@@ -537,7 +581,7 @@ export async function startServer({ events = null } = {}) {
   gui.post('/ui/api/remote', async (req, res) => {
     const body = req.body || {};
     try {
-      if (body.listen === '127.0.0.1' || body.listen === '0.0.0.0') {
+      if (!process.env.AIBRIDGE_HOST && (body.listen === '127.0.0.1' || body.listen === '0.0.0.0')) {
         _config.host = body.listen;
         saveConfig(_config);
       }
@@ -629,8 +673,8 @@ export async function startServer({ events = null } = {}) {
       extServer = http.createServer(ext);
     }
     extServer.once('error', reject);
-    extServer.listen(_config.port, _config.host, () => {
-      console.log(`[bridge] external on ${_config.host}:${_config.port}`);
+    extServer.listen(_config.port, listenHost, () => {
+      console.log(`[bridge] external on ${listenHost}:${_config.port}`);
       resolve();
     });
   });
@@ -638,7 +682,7 @@ export async function startServer({ events = null } = {}) {
   await new Promise((resolve, reject) => {
     guiServer = http.createServer(gui);
     guiServer.once('error', reject);
-    guiServer.listen(guiPort, '127.0.0.1', () => {
+    guiServer.listen(guiPort, guiHost, () => {
       console.log(`[bridge] GUI on http://127.0.0.1:${guiPort}/ui`);
       resolve();
     });

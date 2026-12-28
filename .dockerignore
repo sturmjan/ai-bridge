@@ -1,0 +1,8 @@
+*
+!package.json
+!package-lock.json
+!postcss.config.js
+!tailwind.config.js
+!public
+!src
+public/dist

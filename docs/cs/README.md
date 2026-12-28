@@ -7,6 +7,7 @@
 | [INSTALLATION.md](INSTALLATION.md) | Instalace na Windows |
 | [LINUX.md](LINUX.md) | Instalace na Linuxu, desktop i server |
 | [REMOTE_ACCESS.md](REMOTE_ACCESS.md) | Klíče, Tailscale, Cloudflare Tunnel |
+| [CONTAINER.md](CONTAINER.md) | Běh oddělený od tvého disku |
 | [PROVIDERS.md](PROVIDERS.md) | Claude, Codex, Gemini: co který umí a s jakými oprávněními |
 | [LIMITS.md](LIMITS.md) | Ochrana limitů předplatného |
 | [CONFIGURATION.md](CONFIGURATION.md) | `bridge-config.json` |

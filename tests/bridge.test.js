@@ -266,3 +266,27 @@ test('hadani tokenu se po 20 pokusech zarazi', async () => {
   for (let i = 0; i < 20; i++) assert.equal((await bad()).status, 401);
   assert.equal((await bad()).status, 429);
 });
+
+test('panel mimo loopback vyzaduje heslo', async () => {
+  await server.stopServer();
+  process.env.AIBRIDGE_GUI_HOST = '0.0.0.0';
+  try {
+    await assert.rejects(server.startServer(), /AIBRIDGE_PANEL_PASSWORD/);
+    process.env.AIBRIDGE_PANEL_PASSWORD = 'test-panel-password';
+    await server.startServer();
+    // close: po restartu serveru se nesmi pouzit stare spojeni z poolu.
+    const close = { Connection: 'close' };
+    const basic = (p) => ({ ...close, Authorization: 'Basic ' + Buffer.from('me:' + p).toString('base64') });
+    assert.equal((await gui('/ui/api/state', undefined, close)).status, 401);
+    assert.equal((await gui('/ui', undefined, close)).status, 401);
+    assert.equal((await gui('/ui/api/state', undefined, basic('wrong-panel-password'))).status, 401);
+    assert.equal((await gui('/ui/api/state', undefined, basic('test-panel-password'))).status, 200);
+    assert.ok(!('AIBRIDGE_PANEL_PASSWORD' in (await import('../src/cli.js')).childEnv()));
+    for (let i = 0; i < 19; i++) await gui('/ui/api/state', undefined, basic('wrong-panel-password'));
+    assert.equal((await gui('/ui/api/state', undefined, basic('test-panel-password'))).status, 429);
+  } finally {
+    await server.stopServer();
+    delete process.env.AIBRIDGE_GUI_HOST;
+    delete process.env.AIBRIDGE_PANEL_PASSWORD;
+  }
+});

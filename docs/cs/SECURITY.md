@@ -1,201 +1,99 @@
-# Security — AI Bridge
+# Bezpečnost - AI Bridge
 
-> ⚠️ **Bridge daemon poskytuje plný shell + filesystem přístup k tvému PC.** Cokoliv, kdo má Bearer token a síťový přístup k portu, může spouštět jakékoliv příkazy ve whitelisted složkách.
+> [!CAUTION]
+> AI Bridge umožňuje programu na druhém konci HTTP požadavku řídit AI agenta na tvém počítači. S **plným** klíčem je to totéž jako předat svůj uživatelský účet. Než někomu dáš klíč, přečti si tuhle stránku.
 
-## Threat model
-
-### Aktiva
-
-| Aktivum | Hodnota | Důsledek kompromitace |
-| --- | --- | --- |
-| **Bearer token** (`cabr_*`) | Plný přístup k bridge | Útočník spustí libovolný `claude` prompt (= shell + filesystem) |
-| **CA tools token** (`cabt_*`) | Přístup k CA endpointům | Útočník vytvoří/edituje WP posty, briefs, atd. |
-| **Whitelisted složky** | Source code, secrets v `.env` | Exfiltrace, modifikace, smazání |
-| **`claude login` credentials** | Anthropic API access | Útočník účtuje na tvůj Anthropic účet |
-
-### Aktoři
-
-- **Externí útočník** přes internet (port 7777 forwardnutý na router).
-- **Lokální malware** na tvém PC.
-- **Insider** s fyzickým přístupem k zařízení.
-
-### Hranice důvěry
+## Jak je to postavené
 
 ```mermaid
 flowchart LR
-  subgraph Internet
-    CA[CA hosting]
-    Attacker[Útočník]
-  end
-  subgraph PC [Tvé PC]
-    Bridge[Bridge daemon :7777]
-    BridgeGUI[GUI :7778 lokál]
-    Claude[claude CLI]
-    FS[Filesystem]
-  end
-
-  CA -->|HTTPS+Bearer| Bridge
-  Attacker -.->|HTTP+Bearer| Bridge
-  Bridge --> Claude --> FS
-  Bridge -.->|jen 127.0.0.1| BridgeGUI
-
-  style Attacker fill:#fee
-  style Bridge fill:#fef9c3
+  A[Volající] -->|Bearer klíč| B[API port 7777]
+  A -.->|volitelně tunel| B
+  B --> C{Režim klíče + tvé schválení}
+  C --> D[claude / codex / agy]
+  D --> E[Soubory a síť]
+  U[Ty] -->|127.0.0.1:7778| P[Panel]
+  P --> C
 ```
 
-Trust boundaries:
-- **Internet → Bridge**: chráněno Bearer tokenem + (volitelné) TLS.
-- **Bridge → Claude**: žádné — bridge volá claude jako subprocess s plnými právy uživatele.
-- **GUI → Bridge**: localhost only, bez auth — předpokládá se že kdo má fyzický přístup k tvému PC, má i tvé heslo.
+- Bridge je Node.js server, který běží pod **tvým uživatelským účtem** a spouští AI CLI jako podproces s jeho přihlášením.
+- API port přijímá požadavky s Bearer klíčem. Panel je druhý port na `127.0.0.1` bez hesla (kontejner heslo přidává).
+- **Bridge není sandbox.** Kam AI dosáhne, omezují přepínače oprávnění samotného CLI, ne operační systém. Skutečnou hranici přidá jen [kontejner](CONTAINER.md).
 
-## Bezpečnostní mechanismy
+## Klíče
 
-### 1. Bearer token (`cabr_*`)
+| Režim | Co držitel může | Kdo to vynucuje | Komu dát |
+| --- | --- | --- | --- |
+| `chat` | text dovnitř, text ven; žádné nástroje ani soubory | přepínače Claude CLI | cizím lidem |
+| `read` | číst a prohledávat jednu složku | přepínače Claude CLI | lidem, kteří smí vidět vše v té složce |
+| `full` | číst, zapisovat, spouštět příkazy, používat síť | nic | jen sobě |
 
-- 24 random bytů (192 bit) → hex (`cabr_<48 chars>`).
-- Generovaný `crypto.randomBytes()` (CSPRNG).
-- **Brute-force odolnost**: 2^192 ≈ ∞.
-- Drží se v plaintextu v `bridge-config.json` (`%APPDATA%\AIBridge\`) — defaultní permissions Win = jen aktuální uživatel.
+Požadavek může svůj klíč jen zúžit, nikdy rozšířit. `chat` a `read` fungují jen s Claude.
 
-**Jak útočník token získá:**
-- Phishing/social engineering — uživatel si ho zkopíruje na napadnutý web/Slack.
-- Lokální malware čte `%APPDATA%`.
-- Síťové sniffování pokud TLS vypnuté + komunikace přes nezabezpečenou síť.
+## Co tě chrání
 
-**Mitigace:**
-- Token NIKDY necopy-pasteuj jinam než do CA admin sekce (nejlépe přes Settings → AI asistent).
-- Drž TLS zapnuté pro produkční provoz (viz níže).
-- Při podezření **regeneruj** přes tray panel.
+- Klíče jsou 192bitové náhodné hodnoty. Další klíče se ukládají jen jako SHA-256 a ukážou se jednou. Hlavní token je uložený čitelně.
+- Každý klíč potřebuje tvé schválení s omezenou platností (8 hodin, pokud nezvolíš jinak).
+- Po 20 neplatných tokenech se adresa na 10 minut odmítá; jeden klíč smí mít nejvýš 5 čekajících požadavků.
+- Plný klíč neprojde tunelem, dokud to nepovolíš.
+- Panel odmítá cizí weby (kontrola Host, Origin a typu obsahu).
+- Sdílené klíče nenavážou na session, nevyberou si ID uživatele a nedostanou podrobnosti chyb.
+- Požadavky se zapisují do logu přístupů.
+- Limity spotřeby brání bridge vyčerpat tvé předplatné (viz [LIMITS.md](LIMITS.md)).
 
-### 2. Whitelist working directories
+## Rizika
 
-Bridge před spuštěním CLI porovná `workdir` s whitelistem (`inWhitelist()` v `src/server.js`). Symlinky se nejdřív rozbalí a prázdný seznam znamená bez omezení.
+| Riziko | Co znamená | Co dělat |
+| --- | --- | --- |
+| Plný klíč = tvůj účet | Držitel si přečte `bridge-config.json`, použije panel na loopbacku, schválí si sám přístup a dosáhne na vše, co tvůj účet. | Plný klíč nikdy nesdílej. Hlavní token přepni na `chat` nebo `read`, pokud aplikaci stačí. |
+| Whitelist složek není hranice | Kontroluje jen výchozí složku plného klíče. Prázdný seznam povolí cokoliv. | Nespoléhej na něj. Použij kontejner. |
+| `chat` a `read` stojí na CLI | Chyba nebo změna přepínače v Claude Code může omezení prolomit. | Pro cizí lidi použij kontejner; po aktualizaci CLI otestuj. |
+| Tajemství ve složce `read` | Přečíst jde vše ve složce, i soubory `.env`. | Sdílej složku k tomu připravenou, bez tajemství a odkazů ven. |
+| Schválení platí po dobu, ne na požadavek | Během platnosti klíč funguje bez ptaní. | Schvaluj na krátko a po práci odvolej. |
+| Prompt injection | Text v souborech, na webu nebo ve zprávách může model navést. U plného klíče to znamená příkazy. | Plným klíčem nezpracovávej nedůvěryhodný obsah. |
+| Únik tvého e-mailu | Claude CLI vkládá e-mail účtu do kontextu modelu a držitel textového klíče se na něj může zeptat. | Nastav oddělené přihlášení (níže) nebo použij zvláštní účet. |
+| Čisté HTTP v síti | Při `host: 0.0.0.0` jdou klíče i texty nešifrovaně. Instalátor pro Windows navíc port povolí ve firewallu. | Poslouchej na `127.0.0.1` a použij Tailscale nebo Cloudflare Tunnel. |
+| Veřejný tunel | Adresu může zkoušet kdokoliv z internetu. | Raději Tailscale; u Cloudflare přidej Access jako druhý zámek. |
+| Log obsahuje texty | Dotazy a odpovědi leží nešifrovaně v `bridge.db`. | Řekni to lidem, se kterými sdílíš. Chraň datovou složku. |
+| Malware na počítači | Programy pod tvým účtem přečtou konfiguraci a zavolají panel. | Běžná ochrana počítače. |
+| Tvé předplatné | Cizí lidé čerpají tvé limity a sdílení může porušovat podmínky poskytovatele. | Ověř podmínky; ať ostatní raději používají vlastní přihlášení. |
 
-- Požadavek si nemůže zvolit výchozí složku mimo whitelist.
-- NEOMEZUJE, co CLI dělá potom: podle oprávnění poskytovatele může číst, zapisovat a spouštět příkazy i jinde.
+## Doporučený provoz
 
-> **Důsledek**: whitelist NENÍ kompletní sandbox. Pokud útočník dostane Claude k běhu, může přes Bash uniknout. Mitigace: drž `claude --permission-mode` nebo (lépe) drž token tak, aby se k němu nedostal nikdo nepovolaný.
+| Situace | Nastavení |
+| --- | --- |
+| Jen ty, jeden počítač | Poslouchat na `127.0.0.1`. Hlavní token v nejužším režimu, se kterým aplikace funguje. |
+| Ty z jiných svých zařízení | Totéž plus Tailscale. |
+| Jiní lidé | [Kontejner](CONTAINER.md), jen `chat` klíče (každému vlastní), schvalování zapnuté, nastavený stop limit, nepoužívané klíče mazat. |
+| Jiní lidé potřebují vidět soubory | Kontejner, klíč `read`, připojená složka připravená pro ně. |
 
-### 3. TTL approvalu
+Port panelu nezveřejňuj a na routeru nepřesměrovávej porty.
 
-Defaultně 8 h. Po vypršení další request → 202 + nová pending notifikace.
+### Oddělené přihlášení pro sdílené klíče
 
-**Doporučená konfigurace**:
-- **Pracovní den**: 8 h (default).
-- **Citlivé operace**: 30 min.
-- **Před začátkem práce**: tray menu → „Předem schválit na 30 min".
-- **Po práci**: tray menu → „Zrušit aktivní schválení".
+Spusť `claude setup-token` a token ulož do souboru `claude-shared-token` v datové složce. Textové a čtecí klíče pak běží s odděleným nastavením a tímto tokenem. Zatím to není ověřené. Token nikdy nedávej do gitu ani do chatu.
 
-### 4. Localhost-only GUI
-
-`/ui/*` poslouchá na `127.0.0.1` (ne `0.0.0.0`). Útočník z internetu se k schvalovacímu rozhraní **nedostane**, i kdyby měl token. Pouze:
-- Lokální procesy.
-- Útočník s fyzickým přístupem.
-- (Riziko) Lokální malware zfalšující HTTP request na `127.0.0.1:7778`.
-
-### 5. Single-instance lock
-
-`app.requestSingleInstanceLock()` — spuštění druhé instance se neukáže. Brání duplicitnímu listenování na stejných portech.
-
-### 6. Autostart se „openAsHidden"
-
-Při Windows přihlášení bridge startuje **bez okna** (jen tray). Window se otevře jen na uživatelskou akci (dvojklik tray, toast click). Snižuje attack surface — uživatel nemůže omylem nechat panel otevřený neuzamčené pracovní stanici.
-
-## Hardening — co udělat
-
-### Povinně
-
-- [x] Token ≥ 192 bit (✅ default).
-- [x] Whitelist nastaven na minimum (✅ default = prázdný, uživatel přidá).
-- [x] Firewall pravidlo jen na bridge port (✅ instalátor přidává).
-- [ ] **TLS pro produkci** (❌ default off — viz níže).
-
-### TLS setup pro produkci
-
-Self-signed cert (jednodušší, nejistější):
+## TLS bez tunelu
 
 ```bash
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes \
-  -subj "/CN=bridge.tvuj-host.cz"
+openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes -subj "/CN=bridge.your-host.com"
 ```
 
-`bridge-config.json`:
 ```json
-{
-  "tls": {
-    "enabled": true,
-    "cert": "C:/certs/cert.pem",
-    "key": "C:/certs/key.pem"
-  }
-}
+{ "tls": { "enabled": true, "cert": "C:/certs/cert.pem", "key": "C:/certs/key.pem" } }
 ```
 
-V CA: Bridge URL `https://...:7777`. **CA musí akceptovat self-signed** (PHP `CURLOPT_SSL_VERIFYPEER=true` + cert do trust storu, NE `CURLOPT_SSL_VERIFYPEER=false` v produkci).
+Volající aplikace musí certifikátu důvěřovat; ověřování nevypínej.
 
-#### Lepší: Let's Encrypt + reverse proxy
+## Když něco unikne
 
-Pro veřejnou IP s doménou:
-
-```
-Internet ──HTTPS──> nginx (cert z LE) ──HTTP──> 127.0.0.1:7777 (bridge)
-```
-
-nginx config:
-```nginx
-server {
-  listen 443 ssl;
-  server_name bridge.tvojadomena.cz;
-  ssl_certificate     /etc/letsencrypt/live/bridge.tvojadomena.cz/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/bridge.tvojadomena.cz/privkey.pem;
-  location / {
-    proxy_pass http://127.0.0.1:7777;
-    proxy_buffering off;
-    proxy_read_timeout 300s;
-  }
-}
-```
-
-> Pozor: Nginx → bridge přes HTTP. Pokud nginx běží na **stejném** PC, ok. Pokud ne, bridge musí mít TLS sám.
-
-### Doporučeno
-
-- [ ] **Síťová izolace**: pokud možno NEFORWARDOVAT port 7777 na router. Místo toho VPN (Tailscale, WireGuard) → bridge poslouchá jen na VPN interface.
-- [ ] **TTL ≤ 1 h** pro citlivé projekty.
-- [ ] **Regenerace tokenu** každé 3 měsíce.
-- [ ] **Audit log review** — každý týden projdi `/ui/api/state.log` (posledních 30 entries) — netypické requesty?
-- [ ] **Whitelist co nejmenší** — jen 1-2 cesty, NIKDY `C:\`, `%USERPROFILE%`, atd.
-- [ ] **`.env` mimo whitelisted složky** — pokud Claude má read access k whitelisted složce a tam je `.env`, **prozradí secrets**.
-
-### Volitelně (paranoia level)
-
-- [ ] **Code-signing** instalátoru (~$200/rok EV cert) — eliminuje SmartScreen warning.
-- [ ] **Container isolation** — bridge v Docker/Hyper-V VM s read-only filesystem mountem.
-- [ ] **Monitoring** — fail2ban-like na 401/403 spike (manuálně, log review).
-
-## Co rotovat při kompromitaci
-
-| Co se stalo | Co rotovat |
+| Co se stalo | Co udělat |
 | --- | --- |
-| Token unikl | `cabr_*` token (regen v tray) + token v CA |
-| `cabt_*` (CA tools token) unikl | V CA: `?page=ai_settings` → regen Bridge tools API token |
-| Anthropic credentials uniknu | `claude logout` + `claude login` znovu, revoke API key v Anthropic console |
-| Celé PC kompromitované | Reinstal Win, nový bridge install s novým tokenem |
+| Sdílený klíč | Smaž ho v záložce **Klíče**. |
+| Hlavní token | Vygeneruj v panelu nový a uprav aplikaci. |
+| Plný klíč použil cizí člověk | Ber počítač jako kompromitovaný: změň hesla a tokeny na něm uložené, CLI odhlas a přihlas znovu. |
+| CA tools token (`cabt_*`) | Vygeneruj nový ve své aplikaci. |
 
-## Známá omezení
+## Hlášení chyb
 
-- **Bash tool útěk**: Claude má plný shell. Whitelist chrání jen `cwd`, ne `cd`. Mitigace = nedávat token nikomu nepovolanému.
-- **No audit chain**: log je in-memory ringbuffer (30 entries) + `bridge-state.json`. Po restartu se starší logy ztratí. Pro long-term audit přidej forward do externího sink (Loki, Datadog).
-- **TLS default off**: pohodlí > security pro lokální dev. Pro produkci zapnout.
-- **Localhost GUI bez auth**: lokální malware může zneužít. Mitigace = OS-level malware protection.
-- **`%APPDATA%\AIBridge\bridge-config.json` v plaintextu**: token je čitelný pro každý proces běžící pod tvým účtem. Win ACL chrání před jinými uživateli, ne před malware.
-- **Žádný rate limit**: brute-force tokenu je 2^192 — irrelevantní. Brute-force `claude` API je problém Anthropic.
-
-## Reportování chyb
-
-Bezpečnostní bug → použij soukromé hlášení zranitelnosti na GitHubu (záložka Security, „Report a vulnerability“). NE veřejné issues.
-
-## Viz také
-
-- [CONFIGURATION.md](CONFIGURATION.md) — TLS setup detail
-- [API.md](API.md) — auth flow
-- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — 401/403 debug
+Použij soukromé hlášení zranitelností na GitHubu (záložka Security, „Report a vulnerability"), ne veřejné issues.

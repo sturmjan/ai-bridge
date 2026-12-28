@@ -1,201 +1,99 @@
 # Security - AI Bridge
 
-> ⚠️ **The bridge daemon gives full shell and filesystem access to your PC.** Anyone who has the Bearer token and network access to the port can run any command in the whitelisted folders.
+> [!CAUTION]
+> AI Bridge lets a program on the other end of an HTTP request drive an AI agent on your computer. With a **full** key this equals handing over your user account. Read this page before you give anyone a key.
 
-## Threat model
-
-### Assets
-
-| Asset | Value | Impact of compromise |
-| --- | --- | --- |
-| **Bearer token** (`cabr_*`) | Full access to the bridge | The attacker runs any `claude` prompt (= shell + filesystem) |
-| **CA tools token** (`cabt_*`) | Access to the CA (the client application) endpoints | The attacker creates or edits WP posts, briefs, etc. |
-| **Whitelisted folders** | Source code, secrets in `.env` | Exfiltration, modification, deletion |
-| **`claude login` credentials** | Anthropic API access | The attacker is billed to your Anthropic account |
-
-### Actors
-
-- **External attacker** over the internet (port 7777 forwarded on the router).
-- **Local malware** on your PC.
-- **Insider** with physical access to the device.
-
-### Trust boundaries
+## How it is built
 
 ```mermaid
 flowchart LR
-  subgraph Internet
-    CA[CA hosting]
-    Attacker[Attacker]
-  end
-  subgraph PC [Your PC]
-    Bridge[Bridge daemon :7777]
-    BridgeGUI[GUI :7778 local]
-    Claude[claude CLI]
-    FS[Filesystem]
-  end
-
-  CA -->|HTTPS+Bearer| Bridge
-  Attacker -.->|HTTP+Bearer| Bridge
-  Bridge --> Claude --> FS
-  Bridge -.->|127.0.0.1 only| BridgeGUI
-
-  style Attacker fill:#fee
-  style Bridge fill:#fef9c3
+  A[Caller] -->|Bearer key| B[API port 7777]
+  A -.->|optional tunnel| B
+  B --> C{Key mode + your approval}
+  C --> D[claude / codex / agy]
+  D --> E[Files and network]
+  U[You] -->|127.0.0.1:7778| P[Panel]
+  P --> C
 ```
 
-Trust boundaries:
-- **Internet → Bridge**: protected by the Bearer token + (optional) TLS.
-- **Bridge → Claude**: none. The bridge calls claude as a subprocess with the user's full rights.
-- **GUI → Bridge**: localhost only, no auth. It assumes that whoever has physical access to your PC also has your password.
+- The bridge is a Node.js server that runs under **your user account** and starts the AI CLI as a child process, using that CLI's sign-in.
+- The API port accepts requests with a Bearer key. The panel is a second port on `127.0.0.1` with no password (the container setup adds one).
+- **The bridge is not a sandbox.** What the AI can touch is limited by the CLI's own permission flags, not by the operating system. Only the [container](CONTAINER.md) adds a real boundary.
 
-## Security mechanisms
+## Keys
 
-### 1. Bearer token (`cabr_*`)
+| Mode | What the holder can do | Enforced by | Give it to |
+| --- | --- | --- | --- |
+| `chat` | text in, text out; no tools, no files | Claude CLI flags | other people |
+| `read` | read and search one folder | Claude CLI flags | people who may see everything in that folder |
+| `full` | read, write, run commands, use the network | nothing | only yourself |
 
-- 24 random bytes (192 bit) → hex (`cabr_<48 chars>`).
-- Generated with `crypto.randomBytes()` (CSPRNG).
-- **Brute-force resistance**: 2^192 ≈ ∞.
-- Stored in plaintext in `bridge-config.json` (`%APPDATA%\AIBridge\`). Default Windows permissions = current user only.
+A request can narrow its key, never widen it. `chat` and `read` work only with Claude.
 
-**How an attacker can get the token:**
-- Phishing / social engineering: the user pastes it into a compromised website or Slack.
-- Local malware reads `%APPDATA%`.
-- Network sniffing if TLS is off and traffic goes over an unsecured network.
+## What protects you
 
-**Mitigation:**
-- NEVER paste the token anywhere other than the CA admin section (ideally via Settings → AI assistant).
-- Keep TLS on for production (see below).
-- If in doubt, **regenerate** it in the tray panel.
+- Keys are 192-bit random values. Extra keys are stored only as SHA-256 and shown once. The main token is stored in plain text.
+- Every key needs your approval, valid for a limited time (8 hours unless you choose otherwise).
+- After 20 invalid tokens an address is refused for 10 minutes; a key may have at most 5 requests waiting.
+- A full key is refused through a tunnel unless you allow it.
+- The panel rejects other websites (Host, Origin and content-type checks).
+- Shared keys cannot resume sessions or choose a user ID, and get no error details.
+- Requests are written to an access log.
+- Usage limits stop the bridge from draining your subscription (see [LIMITS.md](LIMITS.md)).
 
-### 2. Whitelist of working directories
+## Risks
 
-The bridge checks `workdir` against the whitelist before it starts the CLI (`inWhitelist()` in `src/server.js`). Symlinks are resolved first and an empty list means no restriction.
+| Risk | What it means | What to do |
+| --- | --- | --- |
+| Full key = your account | The holder can read `bridge-config.json`, use the panel on loopback, approve themselves and take everything your account can reach. | Never share a full key. Switch the main token to `chat` or `read` if your app does not need more. |
+| Folder whitelist is not a boundary | It only checks the starting folder of a full key. An empty list allows any folder. | Do not rely on it. Use a container. |
+| `chat` and `read` rely on the CLI | A bug or a changed flag in Claude Code could break the limit. | Use a container for strangers; test after CLI updates. |
+| Secrets in a `read` folder | Everything in the folder can be read, including `.env` files. | Share a folder made for it, without secrets or links leading outside. |
+| Approval covers a period, not a request | While approved, the key works without asking. | Approve for a short time and revoke when done. |
+| Prompt injection | Text in files, web pages or messages can steer the model. With a full key that means commands. | Do not let a full key process untrusted content. |
+| Your e-mail leaks | The Claude CLI puts the account e-mail into the model context, and a text-key holder can ask for it. | Set a separate sign-in (below) or use a separate account. |
+| Plain HTTP on your network | With `host: 0.0.0.0` keys and texts travel unencrypted. The Windows installer also opens the port in the firewall. | Listen on `127.0.0.1` and use Tailscale or Cloudflare Tunnel. |
+| Public tunnel | Anyone on the internet can try the address. | Prefer Tailscale; with Cloudflare add Access as a second lock. |
+| The log holds contents | Prompts and answers are stored unencrypted in `bridge.db`. | Tell the people you share with. Protect the data folder. |
+| Local malware | Programs under your account can read the config and call the panel. | Ordinary protection of your computer. |
+| Your subscription | Other people spend your limits, and sharing may break the provider's terms. | Check the terms; let others use their own sign-in. |
 
-- A request cannot choose a starting folder outside the whitelist.
-- It does NOT confine what the CLI does afterwards: depending on the provider permissions it can read, write and run commands elsewhere.
+## Recommended setups
 
-> **Consequence**: the whitelist is NOT a complete sandbox. If an attacker gets Claude running, they can escape through Bash. Mitigation: keep `claude --permission-mode` or (better) keep the token out of reach of anyone unauthorized.
+| Situation | Setup |
+| --- | --- |
+| Only you, one computer | Listen on `127.0.0.1`. Main token in the narrowest mode your app works with. |
+| You from your other devices | The above plus Tailscale. |
+| Other people | [Container](CONTAINER.md), `chat` keys only (one per person), approval on, stop limit set, delete keys nobody uses. |
+| Other people need to see files | Container, `read` key, a mounted folder prepared for them. |
 
-### 3. Approval TTL
+Do not publish the panel port and do not forward ports on your router.
 
-8 h by default. After it expires the next request → 202 + a new pending notification.
+### Separate sign-in for shared keys
 
-**Recommended configuration**:
-- **Working day**: 8 h (default).
-- **Sensitive operations**: 30 min.
-- **Before starting work**: tray menu → "Pre-approve for 30 min".
-- **After work**: tray menu → "Revoke active approval".
+Run `claude setup-token` and save the token to the file `claude-shared-token` in the data folder. The bridge then runs text and read keys with a separate configuration and that token. This has not been verified yet. Never put the token into git or a chat.
 
-### 4. Localhost-only GUI
-
-`/ui/*` listens on `127.0.0.1` (not `0.0.0.0`). An attacker from the internet **cannot reach** the approval interface, even with the token. Only these can:
-- Local processes.
-- An attacker with physical access.
-- (Risk) Local malware forging an HTTP request to `127.0.0.1:7778`.
-
-### 5. Single-instance lock
-
-`app.requestSingleInstanceLock()`: starting a second instance does not show up. This prevents duplicate listeners on the same ports.
-
-### 6. Autostart with "openAsHidden"
-
-At Windows sign-in the bridge starts **without a window** (tray only). The window opens only on a user action (tray double-click, toast click). This reduces the attack surface: you cannot accidentally leave the panel open on an unlocked workstation.
-
-## Hardening - what to do
-
-### Mandatory
-
-- [x] Token ≥ 192 bit (✅ default).
-- [x] Whitelist set to the minimum (✅ default = empty, the user adds paths).
-- [x] Firewall rule for the bridge port only (✅ added by the installer).
-- [ ] **TLS for production** (❌ off by default, see below).
-
-### TLS setup for production
-
-Self-signed cert (simpler, less secure):
+## TLS without a tunnel
 
 ```bash
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes \
-  -subj "/CN=bridge.your-host.com"
+openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365 -nodes -subj "/CN=bridge.your-host.com"
 ```
 
-`bridge-config.json`:
 ```json
-{
-  "tls": {
-    "enabled": true,
-    "cert": "C:/certs/cert.pem",
-    "key": "C:/certs/key.pem"
-  }
-}
+{ "tls": { "enabled": true, "cert": "C:/certs/cert.pem", "key": "C:/certs/key.pem" } }
 ```
 
-In CA: Bridge URL `https://...:7777`. **CA must accept the self-signed cert** (PHP `CURLOPT_SSL_VERIFYPEER=true` + the cert in the trust store, NOT `CURLOPT_SSL_VERIFYPEER=false` in production).
+The calling app must trust the certificate; do not switch verification off.
 
-#### Better: Let's Encrypt + reverse proxy
+## If something leaks
 
-For a public IP with a domain:
-
-```
-Internet ──HTTPS──> nginx (cert from LE) ──HTTP──> 127.0.0.1:7777 (bridge)
-```
-
-nginx config:
-```nginx
-server {
-  listen 443 ssl;
-  server_name bridge.yourdomain.com;
-  ssl_certificate     /etc/letsencrypt/live/bridge.yourdomain.com/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/bridge.yourdomain.com/privkey.pem;
-  location / {
-    proxy_pass http://127.0.0.1:7777;
-    proxy_buffering off;
-    proxy_read_timeout 300s;
-  }
-}
-```
-
-> Note: nginx → bridge goes over HTTP. That is fine if nginx runs on the **same** PC. If not, the bridge needs TLS itself.
-
-### Recommended
-
-- [ ] **Network isolation**: if possible, do NOT forward port 7777 on the router. Use a VPN instead (Tailscale, WireGuard) → the bridge listens on the VPN interface only.
-- [ ] **TTL ≤ 1 h** for sensitive projects.
-- [ ] **Regenerate the token** every 3 months.
-- [ ] **Audit log review**: every week go through `/ui/api/state.log` (last 30 entries). Any unusual requests?
-- [ ] **Keep the whitelist as small as possible**: only 1-2 paths, NEVER `C:\`, `%USERPROFILE%`, etc.
-- [ ] **Keep `.env` outside whitelisted folders**: if Claude has read access to a whitelisted folder that contains `.env`, it **will reveal the secrets**.
-
-### Optional (paranoia level)
-
-- [ ] **Code-sign** the installer (~$200/year EV cert). Removes the SmartScreen warning.
-- [ ] **Container isolation**: run the bridge in a Docker/Hyper-V VM with a read-only filesystem mount.
-- [ ] **Monitoring**: fail2ban-like check for 401/403 spikes (manual, log review).
-
-## What to rotate after a compromise
-
-| What happened | What to rotate |
+| What happened | What to do |
 | --- | --- |
-| The token leaked | The `cabr_*` token (regenerate in the tray panel) + the token in CA |
-| `cabt_*` (CA tools token) leaked | In CA: `?page=ai_settings` → regenerate the Bridge tools API token |
-| Anthropic credentials leaked | `claude logout` + `claude login` again, revoke the API key in the Anthropic console |
-| The whole PC is compromised | Reinstall Windows, install the bridge anew with a new token |
-
-## Known limitations
-
-- **Bash tool escape**: Claude has a full shell. The whitelist only protects `cwd`, not `cd`. Mitigation = do not give the token to anyone unauthorized.
-- **No audit chain**: the log is an in-memory ring buffer (30 entries) + `bridge-state.json`. Older logs are lost after a restart. For long-term audit add forwarding to an external sink (Loki, Datadog).
-- **TLS off by default**: convenience over security for local development. Turn it on in production.
-- **Localhost GUI without auth**: local malware can abuse it. Mitigation = OS-level malware protection.
-- **`%APPDATA%\AIBridge\bridge-config.json` in plaintext**: the token is readable by every process running under your account. Windows ACLs protect against other users, not against malware.
-- **No rate limit**: brute-forcing the token means 2^192, irrelevant. Brute force against the `claude` API is Anthropic's problem.
+| A shared key | Delete it in the **Keys** tab. |
+| The main token | Regenerate it in the panel and update your app. |
+| A full key was used by a stranger | Treat the computer as compromised: change passwords and tokens stored on it, sign the CLIs out and in again. |
+| CA tools token (`cabt_*`) | Regenerate it in your application. |
 
 ## Reporting bugs
 
-Security bug → use private vulnerability reporting on GitHub (Security tab, "Report a vulnerability"). NOT public issues.
-
-## See also
-
-- [CONFIGURATION.md](CONFIGURATION.md): TLS setup details
-- [API.md](API.md): auth flow
-- [TROUBLESHOOTING.md](TROUBLESHOOTING.md): debugging 401/403
+Use private vulnerability reporting on GitHub (Security tab, "Report a vulnerability"), not public issues.

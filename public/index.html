@@ -619,6 +619,8 @@ async function fetchRemote() {
   document.querySelectorAll('[data-panel="vzdalene"] p code').forEach(c => { c.textContent = (remote.tls ? 'https' : 'http') + '://localhost:' + remote.port; });
   const link = (url) => `<code class="select-all">${escapeHtml(url)}</code>`;
   if (document.activeElement !== $('#listen')) $('#listen').value = remote.listen;
+  // Adresu urcenou prostredim (kontejner) panel zmenit neumi.
+  $('#listen').disabled = !!remote.listen_locked;
   const ts = remote.tailscale;
   $('#ts-state').innerHTML = !ts.installed ? T('Not installed:') + ' ' + link(remote.install.tailscale)
     : ts.error ? escapeHtml(ts.error)

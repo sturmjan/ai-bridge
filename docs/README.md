@@ -7,6 +7,7 @@
 | [INSTALLATION.md](INSTALLATION.md) | Installation on Windows |
 | [LINUX.md](LINUX.md) | Installation on Linux, desktop and server |
 | [REMOTE_ACCESS.md](REMOTE_ACCESS.md) | Keys, Tailscale, Cloudflare Tunnel |
+| [CONTAINER.md](CONTAINER.md) | Running isolated from your disk |
 | [PROVIDERS.md](PROVIDERS.md) | Claude, Codex, Gemini: what each one can do and with which permissions |
 | [LIMITS.md](LIMITS.md) | Protection of subscription limits |
 | [CONFIGURATION.md](CONFIGURATION.md) | `bridge-config.json` |

@@ -12,6 +12,8 @@ Reference for all keys in the bridge configuration file.
 
 > Can be overridden with the env var `AIBRIDGE_DATA_DIR=<path>` (useful for tests with an isolated config).
 
+Environment variables for headless and [container](CONTAINER.md) runs: `AIBRIDGE_HOST` overrides `host`; `AIBRIDGE_GUI_HOST` moves the panel off `127.0.0.1` and then requires `AIBRIDGE_PANEL_PASSWORD` (12+ characters). A password, when set, is required on loopback too. The panel still only answers requests addressed to `127.0.0.1` or `localhost`, so reach it through a port forward or an SSH tunnel. The desktop app ignores both panel variables.
+
 ## Automatic creation
 
 On first start the bridge:

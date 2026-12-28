@@ -42,3 +42,36 @@ jobs:
             dist/*.AppImage
             dist/*.deb
           retention-days: 14
+
+  container:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      # Throwaway value for this job only.
+      AIBRIDGE_PANEL_PASSWORD: ci-only-panel-password
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: Panel needs the password, API needs a key
+        run: |
+          auth="x:$AIBRIDGE_PANEL_PASSWORD"
+          for i in $(seq 30); do curl -sf -u "$auth" http://127.0.0.1:7778/ui/api/state >/dev/null && break; sleep 1; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7778/ui/api/state)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7777/api/ping)" = 401
+          token=$(curl -sf -u "$auth" http://127.0.0.1:7778/ui/api/state | jq -r .config.token)
+          curl -sf -H "Authorization: Bearer $token" http://127.0.0.1:7777/api/ping | jq -e '.key.mode == "chat" and (.providers[0].available == true)'
+      - name: A full key is refused when forwarded from the host
+        run: |
+          auth="x:$AIBRIDGE_PANEL_PASSWORD"
+          token=$(curl -sf -u "$auth" http://127.0.0.1:7778/ui/api/state | jq -r .config.token)
+          curl -sf -u "$auth" -H 'Content-Type: application/json' -d '{"mode":"full"}' http://127.0.0.1:7778/ui/api/keys/main
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H 'X-Forwarded-For: 203.0.113.7' http://127.0.0.1:7777/api/ping)" = 403
+      - name: Isolation and tools inside
+        run: |
+          docker compose exec -T bridge sh -c 'test "$(id -u)" != 0'
+          docker compose exec -T bridge sh -c '! touch /app/x 2>/dev/null'
+          docker compose exec -T bridge sh -c '! touch /workspace/x 2>/dev/null'
+          docker compose exec -T bridge sh -c 'claude --help | grep -q -- --restricted'
+          docker compose exec -T bridge cloudflared --version
+      - if: always()
+        run: docker compose logs

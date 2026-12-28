@@ -12,6 +12,8 @@ Reference pro všechny klíče v konfiguračním souboru bridge.
 
 > Lze přepsat env var `AIBRIDGE_DATA_DIR=<cesta>` (užitečné pro testy s izolovaným configem).
 
+Proměnné prostředí pro běh bez GUI a v [kontejneru](CONTAINER.md): `AIBRIDGE_HOST` přebije `host`; `AIBRIDGE_GUI_HOST` přesune panel mimo `127.0.0.1` a pak vyžaduje `AIBRIDGE_PANEL_PASSWORD` (12+ znaků). Nastavené heslo se vyžaduje i na loopbacku. Panel i tak odpovídá jen na požadavky adresované na `127.0.0.1` nebo `localhost`, takže se k němu dostaneš přes přesměrování portu nebo SSH tunel. Desktopová aplikace obě proměnné panelu ignoruje.
+
 ## Auto-vytvoření
 
 Při prvním spuštění bridge:

@@ -60,9 +60,21 @@ curl http://127.0.0.1:7777/api/chat \
 
 The first request waits until you approve it in the panel. Full reference: [docs/API.md](docs/API.md).
 
-## Security
+## Security: how it is built and what you risk
 
-A token plus your approval means the caller can read, write and (depending on the permissions you set) run commands on your computer. The folder whitelist only limits the starting working folder, **it is not a sandbox**. Give other people a text-only or read key, never a full one. A new installation listens on this computer only; reach it from outside through Tailscale or Cloudflare Tunnel. The panel listens on `127.0.0.1` only. Details: [docs/SECURITY.md](docs/SECURITY.md).
+> [!CAUTION]
+> The bridge runs under your user account and **is not a sandbox**. A **full** key equals handing over your computer. `chat` and `read` keys are limited only by the Claude CLI's permission flags, not by the operating system.
+
+| Risk | Recommendation |
+| --- | --- |
+| Full key: files, commands, network, even approving itself | Never share it |
+| The folder whitelist only checks the starting folder | Do not rely on it |
+| Other people spend your subscription and may break the provider's terms | Check the terms, set limits |
+| A text-key holder can get your account e-mail out of the model | Separate sign-in or account |
+| Prompts and answers are logged unencrypted | Tell your users |
+| `0.0.0.0` means unencrypted HTTP on your network | Listen on `127.0.0.1`, use a tunnel |
+
+**How to run it:** for yourself, on `127.0.0.1` (plus Tailscale for your other devices). For other people, in a [container](docs/CONTAINER.md) with one `chat` key per person, approval on and a stop limit. Full analysis: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Data
 
@@ -76,7 +88,7 @@ Set another path with `AIBRIDGE_DATA_DIR`.
 
 ## Documentation
 
-[Keys and remote access](docs/REMOTE_ACCESS.md) · [Providers](docs/PROVIDERS.md) · [Limits](docs/LIMITS.md) · [Linux](docs/LINUX.md) · [API](docs/API.md) · [Integration](docs/INTEGRATION.md) · [Configuration](docs/CONFIGURATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
+[Keys and remote access](docs/REMOTE_ACCESS.md) · [Container](docs/CONTAINER.md) · [Providers](docs/PROVIDERS.md) · [Limits](docs/LIMITS.md) · [Linux](docs/LINUX.md) · [API](docs/API.md) · [Integration](docs/INTEGRATION.md) · [Configuration](docs/CONFIGURATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
 ## Development
 
@@ -108,8 +120,20 @@ Bridge neukládá žádné API klíče k AI službám. Používá přihlášení
 
 Potřebuješ Node.js 20+ a aspoň jedno z uvedených CLI. Spuštění: `npm install` a `npm start` (tray s panelem) nebo `npm run headless` (jen server, panel na `http://127.0.0.1:7778/ui`). Potom v panelu zkopíruj **Bearer token** do své aplikace, vyber **poskytovatele**, nastav **limity** a vyplň **whitelist** složek.
 
-**Bezpečnost**
+### Bezpečnost: jak je to postavené a co riskuješ
 
-Token plus schválení znamená, že volající může na tvém počítači číst, zapisovat a (podle nastaveného oprávnění) spouštět příkazy. Whitelist složek omezuje jen výchozí pracovní složku, **není to sandbox**. Cizím lidem dávej jen textový nebo čtecí klíč, nikdy plný. Nová instalace poslouchá jen na tomto počítači, zvenku se k ní dostaneš přes Tailscale nebo Cloudflare Tunnel. Panel poslouchá jen na `127.0.0.1`.
+> [!CAUTION]
+> Bridge běží pod tvým uživatelským účtem a **není to sandbox**. **Plný** klíč znamená totéž co předat počítač. Klíče `chat` a `read` omezují jen přepínače oprávnění Claude CLI, ne operační systém.
 
-**Dokumentace česky:** [přehled](docs/cs/README.md) · [Klíče a vzdálený přístup](docs/cs/REMOTE_ACCESS.md) · [API](docs/cs/API.md) · [Integrace](docs/cs/INTEGRATION.md) · [Konfigurace](docs/cs/CONFIGURATION.md) · [Bezpečnost](docs/cs/SECURITY.md) · [Řešení potíží](docs/cs/TROUBLESHOOTING.md)
+| Riziko | Doporučení |
+| --- | --- |
+| Plný klíč: soubory, příkazy, síť, i schválení sebe sama | Nikdy ho nesdílej |
+| Whitelist složek kontroluje jen výchozí složku | Nespoléhej na něj |
+| Cizí lidé čerpají tvé předplatné a můžeš porušit podmínky poskytovatele | Ověř podmínky, nastav limity |
+| Držitel textového klíče může z modelu dostat e-mail účtu | Oddělené přihlášení nebo účet |
+| Dotazy a odpovědi se logují nešifrovaně | Řekni to uživatelům |
+| `0.0.0.0` znamená nešifrované HTTP v síti | Poslouchej na `127.0.0.1`, použij tunel |
+
+**Jak to provozovat:** pro sebe na `127.0.0.1` (plus Tailscale pro další zařízení). Pro jiné lidi v [kontejneru](docs/cs/CONTAINER.md), každému vlastní `chat` klíč, schvalování zapnuté a stop limit. Celý rozbor: [docs/cs/SECURITY.md](docs/cs/SECURITY.md).
+
+**Dokumentace česky:** [přehled](docs/cs/README.md) · [Klíče a vzdálený přístup](docs/cs/REMOTE_ACCESS.md) · [Kontejner](docs/cs/CONTAINER.md) · [API](docs/cs/API.md) · [Integrace](docs/cs/INTEGRATION.md) · [Konfigurace](docs/cs/CONFIGURATION.md) · [Bezpečnost](docs/cs/SECURITY.md) · [Řešení potíží](docs/cs/TROUBLESHOOTING.md)

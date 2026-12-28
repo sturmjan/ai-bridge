@@ -13,6 +13,12 @@ const cache = new Map();
 const missing = new Map();
 const running = new Set();
 
+/** Prostredi pro spoustene programy: heslo k panelu jim nepatri. */
+export function childEnv() {
+  const { AIBRIDGE_PANEL_PASSWORD, ...env } = process.env;
+  return env;
+}
+
 /** Ukonci vsechny rozdelane CLI procesy (vypnuti bridge). */
 export function killAll() {
   for (const proc of running) killTree(proc);
@@ -144,7 +150,7 @@ export function spawnCli(bin, args, { cwd, env = {}, input, keepStdin = false } 
   }
 
   const PATH = [process.env.PATH || process.env.Path || '', ...extraBinDirs()].join(path.delimiter);
-  const fullEnv = { ...process.env, ...extraEnv, ...env };
+  const fullEnv = { ...childEnv(), ...extraEnv, ...env };
   delete fullEnv.Path;
   fullEnv.PATH = PATH;
 

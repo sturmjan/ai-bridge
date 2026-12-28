@@ -26,6 +26,10 @@ data/
 .env.*
 !.env.example
 
+# Slozka pripojovana do kontejneru: obsah nikdy do gitu
+workspace/*
+!workspace/.gitkeep
+
 # OS smeti
 Thumbs.db
 .DS_Store

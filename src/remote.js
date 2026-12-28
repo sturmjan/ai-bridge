@@ -4,7 +4,7 @@
  * panel nikdy.
  */
 import { spawn, execFile } from 'node:child_process';
-import { findExecutable } from './cli.js';
+import { findExecutable, childEnv } from './cli.js';
 import { tr } from './i18n.js';
 
 export const CLOUDFLARE_MODES = ['off', 'quick', 'token'];
@@ -47,7 +47,7 @@ export function startCloudflare(config) {
     args.push('run');
   }
   // Token pres env, aby nebyl videt v seznamu procesu.
-  const env = mode === 'token' ? { ...process.env, TUNNEL_TOKEN: token } : process.env;
+  const env = mode === 'token' ? { ...childEnv(), TUNNEL_TOKEN: token } : childEnv();
   const proc = spawn(bin, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   tunnel = proc;
   tunnelState = { running: true, url: '', error: '' };
@@ -113,7 +113,8 @@ export async function setTailscale(config, enabled) {
 
 export async function remoteStatus(config) {
   return {
-    listen: config.host,
+    listen: process.env.AIBRIDGE_HOST || config.host,
+    listen_locked: !!process.env.AIBRIDGE_HOST,
     port: config.port,
     tls: !!config.tls?.enabled,
     install: INSTALL,
