@@ -90,6 +90,12 @@
       <label class="block text-xs font-medium text-slate-700">Folder (read mode)
         <input name="workdir" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2 font-mono">
       </label>
+      <label class="block text-xs font-medium text-slate-700">Valid until (optional)
+        <input name="expires" type="date" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
+      <label class="block text-xs font-medium text-slate-700">Requests per day (0 = no limit)
+        <input name="daily_limit" type="number" min="0" max="100000" step="1" value="0" class="mt-1 w-full border border-slate-300 rounded-lg text-sm px-3 py-2">
+      </label>
       <label class="flex items-center gap-2 text-sm sm:col-span-3"><input name="ca" type="checkbox"> <span>May use my app tools (CA over MCP)</span></label>
       <label class="flex items-center gap-2 text-sm sm:col-span-3"><input name="remote" type="checkbox"> <span>Full access also through a tunnel</span></label>
       <div class="sm:col-span-3 flex justify-end"><button class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg">Create key</button></div>
@@ -335,6 +341,9 @@ const CS = {
   'text only': 'jen text', 'read one folder': 'čtení jedné složky', 'full access': 'plný přístup',
   'app tools': 'nástroje aplikace', 'allowed through tunnel': 'povolen přes tunel', 'Main token': 'Hlavní token', 'Delete': 'Smazat', 'Key': 'Klíč',
   'Delete this key? Apps using it stop working.': 'Smazat klíč? Aplikace, které ho používají, přestanou fungovat.',
+  'Valid until (optional)': 'Platí do (nepovinné)', 'Requests per day (0 = no limit)': 'Dotazů za den (0 = bez stropu)',
+  'valid until': 'platí do', 'requests per day': 'dotazů za den', 'used today: {n}': 'dnes použito: {n}', 'expired': 'vypršel',
+  'Check the date and the number. To remove a limit, clear the whole date or enter 0.': 'Zkontroluj datum a číslo. Omezení zrušíš smazáním celého data nebo zadáním 0.',
   'Who can reach the API': 'Kdo se dostane k API', 'The panel is never reachable from outside. A tunnel works with both options.': 'Panel není zvenku dostupný nikdy. Tunel funguje s oběma volbami.',
   'only this computer (recommended)': 'jen tento počítač (doporučeno)', 'also the local network, without encryption': 'i místní síť, bez šifrování',
   'Takes effect after you restart the bridge.': 'Projeví se po restartu bridge.',
@@ -552,7 +561,12 @@ let keysDrawn = '';
 function renderKeys() {
   const box = $('#keys');
   // Prekreslujeme jen pri zmene, jinak by se smazaly rozdelane volby.
-  const now = JSON.stringify(state.keys);
+  // Pocitadlo se meni kazdym dotazem; kvuli nemu se neprekresluje, jinak by zmizely neulozene volby.
+  for (const k of state.keys) {
+    const used = box.querySelector(`[data-used="${k.id}"]`);
+    if (used) used.textContent = T('used today: {n}', { n: k.used_today });
+  }
+  const now = JSON.stringify(state.keys.map(({ used_today, ...k }) => k));
   if (now === keysDrawn || box.contains(document.activeElement)) return;
   keysDrawn = now;
   box.innerHTML = state.keys.map(k => {
@@ -568,7 +582,14 @@ function renderKeys() {
         <button type="button" id="btn-main" class="ml-auto bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">${T('Save')}</button>`
       : `<span class="text-xs px-2 py-0.5 rounded-full ${badge}">${T(MODES[k.mode])}</span>
         <span class="text-xs text-slate-500 break-all">${extra}</span>
-        <button type="button" data-delete="${k.id}" class="ml-auto bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">${T('Delete')}</button>`}
+        ${k.expired ? `<span class="text-xs px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">${T('expired')}</span>` : ''}
+        <button type="button" data-delete="${k.id}" class="ml-auto bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-2 rounded-lg">${T('Delete')}</button>
+        <div class="w-full flex flex-wrap items-center gap-3 text-xs text-slate-500">
+          <label class="flex items-center gap-1">${T('valid until')} <input type="date" data-expires="${k.id}" value="${k.expires || ''}" class="border border-slate-300 rounded-lg text-xs px-2 py-1"></label>
+          <label class="flex items-center gap-1">${T('requests per day')} <input type="number" min="0" max="100000" data-daily="${k.id}" value="${k.daily_limit || 0}" class="border border-slate-300 rounded-lg text-xs px-2 py-1"></label>
+          <span data-used="${k.id}">${T('used today: {n}', { n: k.used_today })}</span>
+          <button type="button" data-limits="${k.id}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs px-3 py-1 rounded-lg">${T('Save')}</button>
+        </div>`}
     </div>`;
   }).join('');
 }
@@ -587,6 +608,16 @@ $('#keys').addEventListener('click', async (e) => {
     const v = (n) => $(`#keys [data-main="${n}"]`);
     if (!tunnelOk(v('mode').value, v('remote').checked)) return;
     await postKeys('main', { mode: v('mode').value, workdir: v('workdir').value.trim(), ca: v('ca').checked, remote: v('remote').checked });
+  } else if (e.target.dataset.limits) {
+    const id = e.target.dataset.limits;
+    const date = $(`#keys [data-expires="${id}"]`);
+    const daily = $(`#keys [data-daily="${id}"]`);
+    // Nedopsane pole vraci prazdnou hodnotu a tim by omezeni potichu zrusilo.
+    if (date.validity.badInput || !daily.checkValidity() || daily.value === '') {
+      alert(T('Check the date and the number. To remove a limit, clear the whole date or enter 0.'));
+      return;
+    }
+    await postKeys('limits', { id, expires: date.value, daily_limit: Number(daily.value) });
   } else if (e.target.dataset.delete && confirm(T('Delete this key? Apps using it stop working.'))) {
     await postKeys('delete', { id: e.target.dataset.delete });
   }
@@ -596,7 +627,7 @@ $('#key-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const data = new FormData(e.target);
   if (!tunnelOk(data.get('mode'), data.has('remote'))) return;
-  const r = await postKeys('create', { name: data.get('name'), mode: data.get('mode'), workdir: data.get('workdir').trim(), ca: data.has('ca'), remote: data.has('remote') });
+  const r = await postKeys('create', { name: data.get('name'), mode: data.get('mode'), workdir: data.get('workdir').trim(), ca: data.has('ca'), remote: data.has('remote'), expires: data.get('expires'), daily_limit: Number(data.get('daily_limit')) });
   if (!r.ok) return;
   e.target.reset();
   $('#new-key-value').textContent = r.token;

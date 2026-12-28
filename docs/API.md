@@ -1,6 +1,6 @@
 # API Reference: AI Bridge
 
-> Keys have modes (`chat`, `read`, `full`), see [REMOTE_ACCESS.md](REMOTE_ACCESS.md). `GET /api/ping` returns `key: {name, mode}` and the `key_modes` feature. A restricted key gets 403 for tools, providers or folders outside its mode and 400 for `session_id`. A full key arriving through a tunnel gets 403 unless allowed. Too many invalid tokens or pending approvals give 429.
+> Keys have modes (`chat`, `read`, `full`), see [REMOTE_ACCESS.md](REMOTE_ACCESS.md). `GET /api/ping` returns `key: {name, mode}` and the `key_modes` feature. A restricted key gets 403 for tools, providers or folders outside its mode and 400 for `session_id`. A full key arriving through a tunnel gets 403 unless allowed. Too many invalid tokens or pending approvals give 429. A key may have an expiry date and a daily cap: ping returns `key.expires_at`, `key.daily_limit` and `key.used_today`, an expired key gets 401 and a used-up one 429 with `key_limit: true`.
 
 A precise reference of both HTTP interfaces. All examples are **copied from a real run** of
 version `0.1.0` (verified 23 September 2026). Fields for providers and limits were added in

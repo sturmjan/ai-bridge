@@ -254,6 +254,51 @@ test('klic pro cteni nevyjde ze sve slozky', async () => {
   assert.equal((await call({ tools: ['Bash'] })).status, 400);
 });
 
+test('klic s platnosti a dennim stropem', async () => {
+  await setUsage(10);
+  const create = (extra) => gui('/ui/api/keys/create', { name: 'omezeny', mode: 'chat', ...extra });
+  for (const bad of [{ expires: '2000-01-01' }, { expires: '2999-02-31' }, { daily_limit: -1 }, { daily_limit: 1.5 }]) {
+    assert.equal((await create(bad)).status, 400, JSON.stringify(bad));
+  }
+  const made = await (await create({ expires: '2999-12-31', daily_limit: 2 })).json();
+  await gui('/ui/api/approve', { ttl_sec: 600 });
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + made.token };
+  const base = `http://127.0.0.1:${PORT}`;
+  const call = () => fetch(base + '/api/chat', { method: 'POST', headers, body: JSON.stringify({ messages: [{ role: 'user', content: 'ahoj' }] }) });
+  const ping = () => fetch(base + '/api/ping', { headers });
+  const stored = async () => (await (await gui('/ui/api/state')).json()).keys.find(k => k.name === 'omezeny');
+
+  assert.equal((await call()).status, 200);
+  // Soubezne: na zbyvajici jeden dotaz projde prave jeden.
+  const both = await Promise.all([call(), call()]);
+  assert.deepEqual(both.map(r => r.status).sort(), [200, 429]);
+  assert.equal((await both.find(r => r.status === 429).json()).key_limit, true);
+  assert.equal((await (await ping()).json()).key.used_today, 2);
+  assert.equal((await stored()).expires, '2999-12-31');
+
+  const { id } = await stored();
+  // Omezeni zmenena behem cekani na schvaleni plati hned.
+  await gui('/ui/api/revoke', {});
+  await gui('/ui/api/keys/limits', { id, daily_limit: 0 });
+  const waiting = call();
+  let pending;
+  while (!(pending = (await (await gui('/ui/api/state')).json()).pending[0])) await new Promise(r => setTimeout(r, 50));
+  server.getConfig().keys.find(k => k.id === id).expires_at = Date.now() - 1;
+  await gui('/ui/api/approve', { id: pending.id, ttl_sec: 600 });
+  assert.equal((await waiting).status, 401);
+  server.getConfig().keys.find(k => k.id === id).expires_at = null;
+  await gui('/ui/api/approve', { ttl_sec: 600 });
+  assert.equal((await gui('/ui/api/keys/limits', { id, expires: '', daily_limit: 0 })).status, 200);
+  assert.equal((await call()).status, 200);
+  assert.equal((await gui('/ui/api/keys/limits', { id: 'main', daily_limit: 1 })).status, 404);
+
+  server.getConfig().keys.find(k => k.id === id).expires_at = Date.now() - 1;
+  const expired = await call();
+  assert.equal(expired.status, 401);
+  assert.match((await expired.json()).error, /expired/);
+  await gui('/ui/api/keys/delete', { id });
+});
+
 test('plny klic neprojde tunelem, dokud to majitel nepovoli', async () => {
   const ping = () => fetch(`http://127.0.0.1:${PORT}/api/ping`, { headers: { Authorization: 'Bearer test-token', 'X-Forwarded-For': '203.0.113.7' } });
   assert.equal((await ping()).status, 403);

@@ -240,6 +240,16 @@ export function logAuthEvent(kind, { clientId = null, tokenId = null, adminId = 
   );
 }
 
+/** Dotazy klice od dnesni pulnoci, ktere opravdu bezely (pro denni strop). */
+export function requestsToday(hash) {
+  db();
+  return get(
+    `SELECT COUNT(*) AS n FROM requests
+     WHERE client_id = ? AND started_at >= ? AND (status IN ('ok', 'error') OR error_code = 'cut_off')`,
+    [clientIdFor(hash), new Date().setHours(0, 0, 0, 0)]
+  ).n;
+}
+
 /** Den v lokalni zone jako YYYY-MM-DD (pro denni rollup a kvoty). */
 function localDay(ts = Date.now()) {
   const d = new Date(ts);

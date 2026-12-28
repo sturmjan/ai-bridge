@@ -39,6 +39,7 @@ A request can narrow its key, never widen it. `chat` and `read` work only with C
 - The panel rejects other websites (Host, Origin and content-type checks).
 - Shared keys cannot resume sessions or choose a user ID, and get no error details.
 - Requests are written to an access log.
+- Extra keys can expire and have a cap of requests per day (see [REMOTE_ACCESS.md](REMOTE_ACCESS.md)).
 - Usage limits stop the bridge from draining your subscription (see [LIMITS.md](LIMITS.md)).
 
 ## Risks
@@ -64,7 +65,7 @@ A request can narrow its key, never widen it. `chat` and `read` work only with C
 | --- | --- |
 | Only you, one computer | Listen on `127.0.0.1`. Main token in the narrowest mode your app works with. |
 | You from your other devices | The above plus Tailscale. |
-| Other people | [Container](CONTAINER.md), `chat` keys only (one per person), approval on, stop limit set, delete keys nobody uses. |
+| Other people | [Container](CONTAINER.md), `chat` keys only (one per person), approval on, expiry date and daily cap on each key, stop limit set, delete keys nobody uses. |
 | Other people need to see files | Container, `read` key, a mounted folder prepared for them. |
 
 Do not publish the panel port and do not forward ports on your router.

@@ -35,14 +35,16 @@ import { tr, setLanguage, language, LANGUAGES } from './i18n.js';
 import {
   isApproved, getApproval, approve, revoke,
   addPending, listPending, denyPending, listApprovals, logRequest, getLog,
-  onPendingChange,
+  onPendingChange, requestsToday,
 } from './state.js';
 import {
   PROVIDERS, PROVIDER_IDS, RESTRICTED_TOOL_WHITELIST, CODEX_SANDBOXES, GEMINI_MODES,
 } from './providers/index.js';
 import { killAll } from './cli.js';
 import { tempDir } from './providers/common.js';
-import { findKey, keyHashes, publicKeys, checkKey, createKey, deleteKey, KEY_MODES } from './keys.js';
+import {
+  findKey, keyHashes, publicKeys, checkKey, createKey, deleteKey, isExpired, parseLimits, setKeyLimits, keyByHash,
+} from './keys.js';
 import {
   startCloudflare, stopCloudflare, setTailscale, remoteStatus, CLOUDFLARE_MODES,
 } from './remote.js';
@@ -137,6 +139,9 @@ export async function startServer({ events = null } = {}) {
       failures.set(req.ip, { since: seen?.since || Date.now(), n: (seen?.n || 0) + 1 });
       return res.status(401).json({ error: tr('Invalid token.', 'Neplatný token.') });
     }
+    if (isExpired(key)) {
+      return res.status(401).json({ error: tr('This key has expired.', 'Platnost tohoto klíče skončila.') });
+    }
     // Pres tunel prijde pozadavek z loopbacku s hlavickou X-Forwarded-For.
     // V kontejneru staci samotna hlavicka, proxy na hostiteli loopback nema.
     const viaProxy = !!req.headers['x-forwarded-for']
@@ -155,7 +160,13 @@ export async function startServer({ events = null } = {}) {
       version: VERSION,
       approval_status: isApproved(key.tokenHash) ? 'approved' : 'unapproved',
       approval: getApproval(key.tokenHash),
-      key: { name: key.name, mode: key.mode },
+      key: {
+        name: key.name,
+        mode: key.mode,
+        expires_at: key.expires_at || null,
+        daily_limit: key.daily_limit || 0,
+        used_today: requestsToday(key.tokenHash),
+      },
       // Cesty na disku se omezenym klicum neprozrazuji nad ramec jejich slozky.
       allowed_workdirs: key.mode === 'full' ? _config.allowed_workdirs : (key.mode === 'read' ? [key.workdir] : []),
       // Klient podle toho pozna, ze muze poslat `tools` a bezet bez
@@ -194,6 +205,19 @@ export async function startServer({ events = null } = {}) {
     if (!_config.allowed_workdirs || _config.allowed_workdirs.length === 0) return true;
     if (!workdir) return false;
     return isInside(workdir, _config.allowed_workdirs);
+  }
+
+  // Bezici dotazy jeste nejsou v auditu, bez nich by soubezne pozadavky strop prekrocily.
+  const running = new Map();
+
+  function overDailyLimit(req, res) {
+    const { key } = req;
+    if (!key.daily_limit || requestsToday(key.tokenHash) + (running.get(key.tokenHash) || 0) < key.daily_limit) return false;
+    const error = tr(`This key has reached its limit of ${key.daily_limit} requests per day.`,
+      `Klíč vyčerpal svůj denní strop ${key.daily_limit} dotazů.`);
+    logAccess('rejected', { ip: req.ip, userAgent: req.headers['user-agent'], detail: { path: req.path, status: 429, error, key: key.name } });
+    res.status(429).json({ error, key_limit: true, daily_limit: key.daily_limit });
+    return true;
   }
 
   ext.post('/api/chat', authMiddleware, async (req, res) => {
@@ -288,6 +312,9 @@ export async function startServer({ events = null } = {}) {
       return res.status(400).json({ error: tr('messages is empty.', 'messages je prázdné.') });
     }
 
+    // Pred zadosti o schvaleni, at majitele neobtezuje vycerpany klic.
+    if (overDailyLimit(req, res)) return;
+
     if (!isApproved(key.tokenHash)) {
       if (listPending().filter(p => p.tokenHash === key.tokenHash).length >= 5) {
         return res.status(429).json({ error: tr('Too many requests are waiting for approval.', 'Na schválení už čeká příliš mnoho požadavků.') });
@@ -332,8 +359,20 @@ export async function startServer({ events = null } = {}) {
     // Nastroje vlastni aplikace (MCP) jen kdyz je klic povoluje; klientske `tools`
     // u plneho klice znamena omezeny rezim bez nich.
     const useCa = shared ? key.ca : !restrictedTools && key.ca;
+    // Behem cekani mohl klic vyprset nebo mu majitel zmenil omezeni.
+    const current = keyByHash(_config, key.tokenHash);
+    if (!current || isExpired(current)) {
+      sandbox?.cleanup();
+      return res.status(401).json({ error: tr('This key has expired.', 'Platnost tohoto klíče skončila.') });
+    }
+    key.daily_limit = current.daily_limit;
+    // Znovu: behem cekani na schvaleni mohly dobehnout dalsi dotazy. Mezi kontrolou a zapoctenim neni await.
+    if (overDailyLimit(req, res)) return sandbox?.cleanup();
+    running.set(key.tokenHash, (running.get(key.tokenHash) || 0) + 1);
+    // Preruseny beh uz kvotu spotreboval, do denniho stropu se pocita.
+    let started = false;
     try {
-      const result = await guarded(provider, normalizeLimits(_config.limits), ({ onUsage, signal }) => provider.run({
+      const result = await guarded(provider, normalizeLimits(_config.limits), ({ onUsage, signal }) => (started = true, provider.run({
         messages,
         workdir: workdir || undefined,
         maxTurns,
@@ -346,7 +385,7 @@ export async function startServer({ events = null } = {}) {
         sandbox: providerId === 'codex' ? _config.codex_sandbox : _config.gemini_mode,
         onUsage,
         signal,
-      }));
+      })));
       result.tokens = result.usage.total || null;
       const lastMsg = messages[messages.length - 1]?.content || '';
       logRequest({
@@ -408,6 +447,7 @@ export async function startServer({ events = null } = {}) {
         startedAt: t0,
         duration_ms: Date.now() - t0,
         status: limited ? 'usage_limit' : 'error',
+        errorCode: limited && started ? 'cut_off' : null,
         error: e.message,
       });
       if (_events) _events.emit('bridge:request', { status: 'error', error: e.message });
@@ -419,6 +459,7 @@ export async function startServer({ events = null } = {}) {
         ? tr('The request failed. The owner of the bridge can see details in the access log.', 'Požadavek selhal. Podrobnosti vidí majitel bridge v logu přístupů.')
         : e.message });
     } finally {
+      running.set(key.tokenHash, running.get(key.tokenHash) - 1);
       sandbox?.cleanup();
     }
   });
@@ -491,7 +532,7 @@ export async function startServer({ events = null } = {}) {
         limits: normalizeLimits(_config.limits),
         language: language(),
       },
-      keys: publicKeys(_config),
+      keys: publicKeys(_config).map((k, i) => ({ ...k, used_today: requestsToday(keyHashes(_config)[i]) })),
       providers: PROVIDER_IDS.map(id => ({
         id,
         label: PROVIDERS[id].label,
@@ -542,15 +583,19 @@ export async function startServer({ events = null } = {}) {
     res.json({ ok: true, token: newTok });
   });
 
-  const keyError = (code) => (code === 'workdir'
-    ? tr('A read key needs an existing folder.', 'Klíč pro čtení potřebuje existující složku.')
-    : tr('Unknown key mode.', 'Neznámý režim klíče.'));
+  const keyError = (code) => ({
+    workdir: tr('A read key needs an existing folder.', 'Klíč pro čtení potřebuje existující složku.'),
+    expires: tr('The expiry date must be today or later.', 'Datum platnosti musí být dnes nebo později.'),
+    daily_limit: tr('Requests per day must be a whole number from 0 to 100000.', 'Dotazů za den musí být celé číslo od 0 do 100000.'),
+  }[code] || tr('Unknown key mode.', 'Neznámý režim klíče.'));
 
   gui.post('/ui/api/keys/create', (req, res) => {
     const body = req.body || {};
     const bad = checkKey(body);
     if (bad) return res.status(400).json({ error: keyError(bad) });
-    const { token } = createKey(_config, body);
+    const limits = parseLimits(body);
+    if (limits.error) return res.status(400).json({ error: keyError(limits.error) });
+    const { token } = createKey(_config, { ...body, ...limits });
     saveConfig(_config);
     res.json({ ok: true, token });
   });
@@ -559,6 +604,14 @@ export async function startServer({ events = null } = {}) {
     const hash = deleteKey(_config, req.body?.id);
     if (!hash) return res.status(404).json({ error: tr('No such key.', 'Klíč neexistuje.') });
     revoke(hash);
+    saveConfig(_config);
+    res.json({ ok: true });
+  });
+
+  gui.post('/ui/api/keys/limits', (req, res) => {
+    const limits = parseLimits(req.body || {});
+    if (limits.error) return res.status(400).json({ error: keyError(limits.error) });
+    if (!setKeyLimits(_config, req.body.id, limits)) return res.status(404).json({ error: tr('No such key.', 'Klíč neexistuje.') });
     saveConfig(_config);
     res.json({ ok: true });
   });

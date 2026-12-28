@@ -9,6 +9,8 @@ services:
     environment:
       AIBRIDGE_PANEL_PASSWORD: ${AIBRIDGE_PANEL_PASSWORD:?set it in .env, at least 12 characters}
       AIBRIDGE_LANG: ${AIBRIDGE_LANG:-en}
+      # Decides when the daily cap of a key resets and when a key expires.
+      TZ: ${TZ:-UTC}
     ports:
       # Both only on this computer. For outside access use a tunnel.
       - "127.0.0.1:7777:7777"

@@ -39,6 +39,7 @@ Požadavek může svůj klíč jen zúžit, nikdy rozšířit. `chat` a `read` f
 - Panel odmítá cizí weby (kontrola Host, Origin a typu obsahu).
 - Sdílené klíče nenavážou na session, nevyberou si ID uživatele a nedostanou podrobnosti chyb.
 - Požadavky se zapisují do logu přístupů.
+- Dalším klíčům jde nastavit platnost a počet dotazů za den (viz [REMOTE_ACCESS.md](REMOTE_ACCESS.md)).
 - Limity spotřeby brání bridge vyčerpat tvé předplatné (viz [LIMITS.md](LIMITS.md)).
 
 ## Rizika
@@ -64,7 +65,7 @@ Požadavek může svůj klíč jen zúžit, nikdy rozšířit. `chat` a `read` f
 | --- | --- |
 | Jen ty, jeden počítač | Poslouchat na `127.0.0.1`. Hlavní token v nejužším režimu, se kterým aplikace funguje. |
 | Ty z jiných svých zařízení | Totéž plus Tailscale. |
-| Jiní lidé | [Kontejner](CONTAINER.md), jen `chat` klíče (každému vlastní), schvalování zapnuté, nastavený stop limit, nepoužívané klíče mazat. |
+| Jiní lidé | [Kontejner](CONTAINER.md), jen `chat` klíče (každému vlastní), schvalování zapnuté, u každého klíče platnost a denní strop, nastavený stop limit, nepoužívané klíče mazat. |
 | Jiní lidé potřebují vidět soubory | Kontejner, klíč `read`, připojená složka připravená pro ně. |
 
 Port panelu nezveřejňuj a na routeru nepřesměrovávej porty.

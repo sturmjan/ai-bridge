@@ -25,6 +25,8 @@ docker compose exec -it bridge claude     # sign in with /login, then exit
 
 Open `http://127.0.0.1:7778/ui`, any user name plus the panel password. The new installation starts with the main token in `chat` mode. A read key takes `/workspace` as its folder.
 
+Set `TZ` in `.env` (e.g. `Europe/Prague`), otherwise key expiry dates and daily caps follow UTC.
+
 Both ports are published on this computer only. For outside access use the **Remote access** tab: `cloudflared` is in the image. Tailscale is not; run `tailscale serve` on the host, pointing at port 7777. In the container, any request carrying `X-Forwarded-For` counts as tunnelled, so a full key is refused unless you allow it. A forwarder that adds no such header (an SSH tunnel) is not detected.
 
 The panel password protects against others, not against the AI: a full key can find it and take over the bridge.

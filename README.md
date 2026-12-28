@@ -25,7 +25,7 @@ graph LR
 
 - Choose the provider in the panel or per request (`provider`).
 - **Limit protection:** set how much of your session limit the bridge may use and when it stops. See [docs/LIMITS.md](docs/LIMITS.md).
-- Several keys, each limited to text only, reading one folder, or full access.
+- Several keys, each limited to text only, reading one folder, or full access. Each extra key can expire and have a cap of requests per day.
 - Remote access over Tailscale or Cloudflare Tunnel. See [docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
 - Manual approval with an expiry time, a whitelist of working folders, an access log with filters.
 - Panel, tray menu and messages in English and Czech.
@@ -110,7 +110,7 @@ Bridge neukládá žádné API klíče k AI službám. Používá přihlášení
 
 - Volba poskytovatele v panelu i v každém požadavku (`provider`).
 - **Ochrana limitů:** kolik % session limitu smí bridge spotřebovat a při kolika % se zastaví. Viz [docs/cs/LIMITS.md](docs/cs/LIMITS.md).
-- Víc klíčů, každý omezený na jen text, čtení jedné složky, nebo plný přístup.
+- Víc klíčů, každý omezený na jen text, čtení jedné složky, nebo plný přístup. Dalším klíčům jde nastavit platnost a počet dotazů za den.
 - Vzdálený přístup přes Tailscale nebo Cloudflare Tunnel. Viz [docs/cs/REMOTE_ACCESS.md](docs/cs/REMOTE_ACCESS.md).
 - Ruční schválení s dobou platnosti, whitelist pracovních složek, log přístupů s filtry.
 - Panel, tray menu a hlášky česky i anglicky.

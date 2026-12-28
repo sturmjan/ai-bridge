@@ -14,6 +14,7 @@ Režim určuje majitel u každého klíče (záložka **Klíče**). Požadavek h
 - Plný klíč je totéž co přihlášení do počítače. Nedávej ho nikomu, komu bys nedal přihlášení.
 - Další klíče se ukládají jen jako SHA-256 a ukážou se jednou. Smazáním klíče zaniká i jeho schválení.
 - Každý klíč pořád potřebuje tvé schválení a všechny sdílejí limity tvého předplatného (viz [LIMITS.md](LIMITS.md)).
+- Každému dalšímu klíči jde nastavit **platí do** (ten den včetně) a počet **dotazů za den**, při vytvoření i později. Vypršelý klíč dostane 401, vyčerpaný 429 s `key_limit: true`. Počítají se dotazy, které běžely (i neúspěšné), a počítadlo se nuluje o půlnoci podle počítače, kde bridge běží. Počítají se dotazy, ne tokeny. Hlavní token nemá ani jedno.
 - Nová instalace začíná s hlavním tokenem v režimu `chat`. Aktualizovaná si nechá `full`.
 
 ### Co se textový klíč přesto může dozvědět

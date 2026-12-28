@@ -31,6 +31,8 @@ Heslo panelu chrání před ostatními, ne před AI: plný klíč se k němu dos
 
 Složka nesmí být tvůj domovský adresář ani obsahovat tajemství. Aby plný klíč mohl zapisovat, odeber `:ro` v `compose.yaml`.
 
+V `.env` nastav `TZ` (např. `Europe/Prague`), jinak se platnost klíčů a denní stropy řídí časem UTC.
+
 ## Aktualizace a odstranění
 
 ```bash

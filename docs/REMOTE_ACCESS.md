@@ -14,6 +14,7 @@ The owner sets the mode on each key (**Keys** tab). A request can narrow it, nev
 - A full key is as good as a login to the computer. Do not give it to anyone you would not give that to.
 - Extra keys are stored only as SHA-256 and shown once. Deleting a key also drops its approval.
 - Every key still needs your approval, and all keys share your subscription limits (see [LIMITS.md](LIMITS.md)).
+- Each extra key can have a **valid until** date (that day included) and a number of **requests per day**. Set them when creating the key or later. An expired key gets 401, a used-up one 429 with `key_limit: true`. The count covers requests that ran (also failed ones) and resets at midnight of the computer running the bridge. It counts requests, not tokens. The main token has neither.
 - A new installation starts with the main token in `chat` mode. An upgraded one keeps `full`.
 
 ### What a text key can still learn
